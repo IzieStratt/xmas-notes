@@ -48,6 +48,7 @@ export async function runCron(env: Env): Promise<void> {
     ['schedule', scheduleChristmas, now],
     ['deliver', deliverAll, now],
     ['blank', blankOldBodies, real],
+    ['milestone', announceMilestones, real],
     ['digest', ensureDigest, real],
   ]
   for (const [name, fn, at] of steps) {
@@ -311,6 +312,32 @@ async function blankOldBodies(env: Env, now: Date): Promise<void> {
     )
     .bind(cutoff)
     .run()
+}
+
+// --- milestone announcements in the help channel every 50 notes ---
+
+const MILESTONE_STEP = 50
+
+async function announceMilestones(env: Env): Promise<void> {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM notes').first<{ n: number }>()
+  const total = row?.n ?? 0
+  const reached = Math.floor(total / MILESTONE_STEP) * MILESTONE_STEP
+  if (reached < MILESTONE_STEP) return
+
+  const settings = await allSettings(env.DB)
+  const last = Number.parseInt(settings.milestone_last || '0', 10) || 0
+  if (reached <= last) return
+
+  try {
+    await postMessage(env, {
+      channel: env.HELP_CHANNEL_ID,
+      text: fmt(M.notesMilestone, { n: reached }),
+    })
+  } catch (err) {
+    console.error('milestone post failed', String(err))
+    return
+  }
+  await setSettings(env.DB, { milestone_last: String(reached) })
 }
 
 // --- the pinned digest exists from the first run, even with an empty queue ---

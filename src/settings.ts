@@ -24,6 +24,7 @@ const DEFAULTS: Record<string, string> = {
   users_cursor: '',
   bulk_access: '',
   public_url: 'https://xmas-notes.jacob-navaratne.workers.dev',
+  milestone_last: '',
 }
 
 export function isOn(value: string | undefined): boolean {
