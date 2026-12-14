@@ -237,7 +237,7 @@ export default {
   // --- help channel feed (posted on approval, revealed on delivery) ---
   feedSent: "<@{sender}> sent a note to someone :yay:",
   feedAnonSent: "a message has been added to the list :eyes_shaking:",
-  notesMilestone: ":tada: we've just hit *{n} notes* written for christmas! keep them coming <!here> :xmas-notes:",
+  notesMilestone: ":tada: we've just hit *{n} notes* written for christmas! keep them coming :xmas-notes:",
   feedRevealed: ":aww: <@{sender}> has sent a thing to <@{recipient}>",
   feedAnonRevealed: ":ooh: an anonymous message has been sent to <@{recipient}>",
   // --- admin block ---

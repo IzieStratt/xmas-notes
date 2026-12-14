@@ -292,7 +292,7 @@ const DRAFTS = {
   feedSent: '<@{sender}> sent a note to someone',
   feedAnonSent: 'a message has been added to the list',
   notesMilestone:
-    ":tada: we've just hit *{n} notes* written for christmas! keep them coming <!here> :xmas-notes:",
+    ":tada: we've just hit *{n} notes* written for christmas! keep them coming :xmas-notes:",
   feedRevealed: '<@{sender}> has sent a thing to <@{recipient}>',
   feedAnonRevealed: 'an anonymous message has been sent to <@{recipient}>',
 
