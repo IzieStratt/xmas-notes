@@ -96,6 +96,34 @@ async function announceUp(env: Env, now: Date): Promise<void> {
   }
 }
 
+// --- a card that never posted: the note would sit pending and invisible ---
+
+async function repairMissingCards(env: Env, now: Date): Promise<void> {
+  const cutoff = new Date(now.getTime() - 10 * 60_000).toISOString()
+  const stuck = await listPendingWithoutCard(env.DB, cutoff, 5)
+  for (const note of stuck) {
+    try {
+      // Claim the repair so two runs cannot both post a card for one note.
+      const claimed = await env.DB
+        .prepare(
+          "UPDATE notes SET review_ts = ?2 WHERE id = ?1 AND status = 'pending' AND review_ts IS NULL"
+        )
+        .bind(note.id, `posting:${now.toISOString()}`)
+        .run()
+      if ((claimed.meta?.changes ?? 0) === 0) continue
+      await postCardToReview(env, note)
+    } catch (err) {
+      console.error('card repair failed', String(err))
+      await logDebug(env.DB, 'card repair failed', `note ${note.id} ${String(err)}`)
+      // Released back to pending-only so the next run can try again.
+      await env.DB
+        .prepare("UPDATE notes SET review_ts = NULL WHERE id = ?1 AND review_ts LIKE 'posting:%'")
+        .bind(note.id)
+        .run()
+    }
+  }
+}
+
 // --- review_close: every remaining pending note becomes held ---
 
 async function holdClosedReviews(env: Env, now: Date): Promise<void> {
