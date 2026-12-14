@@ -372,7 +372,10 @@ export async function inviteSenderToHelpChannel(env: Env, userId: string): Promi
   }
   try {
     const dm = await openDm(env, userId)
-    await postMessage(env, { channel: dm, text: M.autoAddedToChannel })
+    await postMessage(env, {
+      channel: dm,
+      text: fmt(M.autoAddedToChannel, { help_channel: env.HELP_CHANNEL_ID }),
+    })
   } catch (err) {
     console.error('help channel welcome failed', String(err))
   }
