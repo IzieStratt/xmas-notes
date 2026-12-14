@@ -38,6 +38,13 @@ function isPermissionError(err) {
   return /7403|not authorized to access this service|Authentication error/i.test(text)
 }
 
+// The D1 daily row-write limit blocks every write until 00:00 UTC. That is
+// transient, so the deploy must still go out; the next deploy retries.
+function isWriteLimitError(err) {
+  const text = `${err?.stderr ?? ''}${err?.stdout ?? ''}${err?.message ?? ''}`
+  return /daily|row write|write limit|too many requests|exceeded|limit reached|blocked/i.test(text)
+}
+
 try {
 
 wrangler([
@@ -79,6 +86,10 @@ console.log(ran === 0 ? 'schema up to date' : `applied ${ran} migration(s)`)
       '::warning::CLOUDFLARE_API_TOKEN has no D1 permission, so migrations were skipped. ' +
         'Add the D1:Edit permission to the token; until then schema changes must be applied by hand.'
     )
+    process.exit(0)
+  }
+  if (isWriteLimitError(err)) {
+    console.warn('::warning::D1 writes are blocked (daily row-write limit), so migrations were skipped for now.')
     process.exit(0)
   }
   throw err
