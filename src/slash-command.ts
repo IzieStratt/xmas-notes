@@ -2,6 +2,7 @@
 // recipient pre-filled when the command carried a user.
 
 import type { Env } from './config'
+import { logDebug } from './debug'
 import { openWriteModal } from './flow-send'
 import { submissionsGate } from './home'
 import { M } from './messages'
@@ -42,6 +43,7 @@ export async function handleSlashCommand(
         const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))
         recipient = (await Promise.race([resolveRecipientFast(env, text), timeout])) ?? undefined
       }
+      await logDebug(env.DB, 'slash command', `text=${text.length}ch rec=${recipient ? 'yes' : 'no'}`)
       try {
         await openWriteModal(env, userId, triggerId, recipient)
       } catch (err) {
