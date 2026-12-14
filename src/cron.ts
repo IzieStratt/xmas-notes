@@ -328,6 +328,18 @@ async function announceMilestones(env: Env): Promise<void> {
 
   const settings = await allSettings(env.DB)
   const last = Number.parseInt(settings.milestone_last || '0', 10) || 0
+
+  // The premature 50 was recorded before the count was limited to live notes.
+  // While the live count is still under 50, clear that marker (the write
+  // starts working again after any D1 limit reset) so 50 gets announced once
+  // it is real.
+  if (last === MILESTONE_STEP && total < MILESTONE_STEP) {
+    await env.DB
+      .prepare("UPDATE settings SET value = '' WHERE key = 'milestone_last'")
+      .run()
+      .catch(() => {})
+    return
+  }
   if (reached <= last) return
 
   // Claim the milestone first: if the write fails (limit, outage) nothing is
