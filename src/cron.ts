@@ -69,6 +69,16 @@ async function announceUp(env: Env, now: Date): Promise<void> {
   // No tag (a manual wrangler deploy): there is nothing to record, and
   // without this every single run would post the line again.
   if (!env.BUILD_TAG || settings.last_deploy === env.BUILD_TAG) return
+
+  // Record the tag BEFORE posting: if the write fails (e.g. D1 daily write
+  // limit) the line is skipped, never repeated every minute.
+  try {
+    await setSettings(env.DB, { last_deploy: env.BUILD_TAG })
+  } catch (err) {
+    console.error('deploy line skipped (write failed)', String(err))
+    return
+  }
+
   const counts = await statusCounts(env.DB)
   try {
     await postMessage(env, {
@@ -82,38 +92,7 @@ async function announceUp(env: Env, now: Date): Promise<void> {
       }),
     })
   } catch (err) {
-    // Recorded either way: a channel the bot cannot post to must not make
-    // every subsequent run try again.
     console.error('deploy line failed', String(err))
-  }
-  await setSettings(env.DB, { last_deploy: env.BUILD_TAG })
-}
-
-// --- a card that never posted: the note would sit pending and invisible ---
-
-async function repairMissingCards(env: Env, now: Date): Promise<void> {
-  const cutoff = new Date(now.getTime() - 10 * 60_000).toISOString()
-  const stuck = await listPendingWithoutCard(env.DB, cutoff, 5)
-  for (const note of stuck) {
-    try {
-      // Claim the repair so two runs cannot both post a card for one note.
-      const claimed = await env.DB
-        .prepare(
-          "UPDATE notes SET review_ts = ?2 WHERE id = ?1 AND status = 'pending' AND review_ts IS NULL"
-        )
-        .bind(note.id, `posting:${now.toISOString()}`)
-        .run()
-      if ((claimed.meta?.changes ?? 0) === 0) continue
-      await postCardToReview(env, note)
-    } catch (err) {
-      console.error('card repair failed', String(err))
-      await logDebug(env.DB, 'card repair failed', `note ${note.id} ${String(err)}`)
-      // Released back to pending-only so the next run can try again.
-      await env.DB
-        .prepare("UPDATE notes SET review_ts = NULL WHERE id = ?1 AND review_ts LIKE 'posting:%'")
-        .bind(note.id)
-        .run()
-    }
   }
 }
 
