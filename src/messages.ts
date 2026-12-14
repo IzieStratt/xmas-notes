@@ -51,6 +51,9 @@ const DRAFTS = {
   bulkErrOptedOut: 'recipient opted out',
   errSelfBulkReview:
     ":eyes: you can't review notes you sent by bulk - another reviewer has to approve or deny them.",
+  errDbBusy:
+    "the database is busy right now (daily limit) - please try again after midnight UTC. your note was not sent.",
+  errActionFailed: "that didn't work just now - try again in a moment.",
   slashRetry: "couldn't open the note box - try `/send-note` again in a second.",
   slashNotFound: "couldn't find `{name}` - pick them from the dropdown in the box that just opened.", 
 

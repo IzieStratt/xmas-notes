@@ -406,4 +406,6 @@ export default {
   bulkErrOptedOut: "recipient opted out",
   bulkReviewNote: "these go to the review channel like normal notes - someone other than you has to approve them.",
   errSelfBulkReview: ":eyes: you can't review notes you sent by bulk - another reviewer has to approve or deny them.",
+  errDbBusy: "the database is busy right now (daily limit) - please try again after midnight UTC. your note was not sent.",
+  errActionFailed: "that didn't work just now - try again in a moment.",
 }

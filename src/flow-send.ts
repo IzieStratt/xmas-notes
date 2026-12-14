@@ -339,14 +339,21 @@ export async function submitWrite(
   ctx.waitUntil(inviteSenderToHelpChannel(env, userId).catch(() => {}))
 
   // Success: insert pending, then DM + review card off the request.
-  const noteId = await insertNote(env.DB, {
+  let noteId: number
+  try {
+    noteId = await insertNote(env.DB, {
     sender_id: userId,
     recipient_id: recipientId as string,
     body,
     anonymous: anon,
-    kind,
-    demo: await inDemo(env, sender),
-  })
+      kind,
+      demo: await inDemo(env, sender),
+    })
+  } catch (err) {
+    console.error('insert note failed', String(err))
+    await logDebug(env.DB, 'insert note failed', String(err)).catch(() => {})
+    return { response_action: 'errors', errors: { block_body: M.errDbBusy } }
+  }
 
   // Demo: no human in the loop. Approved straight away, one DM to the sender,
   // and a line in the public demo channel.

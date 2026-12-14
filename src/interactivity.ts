@@ -30,6 +30,7 @@ import {
 import type { Env } from './config'
 import { logDebug } from './debug'
 import { optOutWarnModal, runOptIn, runOptOut } from './flow-optout'
+import { M } from './messages'
 import { republishHome } from './home'
 import {
   openRejectModal,
@@ -51,7 +52,7 @@ import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
 import { ensurePerson, setHomeTab } from './people'
 import { isAdmin } from './roles'
-import { openView, updateView } from './slack'
+import { openView, postEphemeral, updateView } from './slack'
 
 const log = (what: string, err: unknown) => console.error(what, String(err))
 
@@ -72,6 +73,10 @@ export async function handleInteractivity(
           )
           .catch((err) => {
             log('action failed', err)
+            const channel = payload.channel?.id
+            if (channel && payload.user?.id) {
+              postEphemeral(env, channel, payload.user.id, M.errActionFailed).catch(() => {})
+            }
             return logDebug(
               env.DB,
               'click failed',
