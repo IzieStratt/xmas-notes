@@ -324,9 +324,17 @@ async function announceMilestones(env: Env): Promise<void> {
   const reached = Math.floor(total / MILESTONE_STEP) * MILESTONE_STEP
   if (reached < MILESTONE_STEP) return
 
-  const settings = await allSettings(env.DB)
-  const last = Number.parseInt(settings.milestone_last || '0', 10) || 0
-  if (reached <= last) return
+  // Claim the milestone first: if the write fails (limit, outage) nothing is
+  // posted, so the announcement can never repeat every minute.
+  const claim = await env.DB
+    .prepare(
+      `INSERT INTO settings (key, value) VALUES ('milestone_last', ?1)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value
+       WHERE CAST(settings.value AS INTEGER) < ?2`
+    )
+    .bind(String(reached), reached)
+    .run()
+  if ((claim.meta?.changes ?? 0) === 0) return
 
   try {
     await postMessage(env, {
@@ -335,9 +343,7 @@ async function announceMilestones(env: Env): Promise<void> {
     })
   } catch (err) {
     console.error('milestone post failed', String(err))
-    return
   }
-  await setSettings(env.DB, { milestone_last: String(reached) })
 }
 
 // --- the pinned digest exists from the first run, even with an empty queue ---
