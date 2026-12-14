@@ -46,7 +46,10 @@ export const BODY_MAX = 2000
 
 const ANON_OPTION = '1'
 
-export async function writeModal(env: Env): Promise<Record<string, unknown>> {
+export async function writeModal(
+  env: Env,
+  recipientId?: string
+): Promise<Record<string, unknown>> {
   const settings = await allSettings(env.DB)
   const demo = await demoState(env)
   const blocks: Block[] = [
@@ -56,6 +59,7 @@ export async function writeModal(env: Env): Promise<Record<string, unknown>> {
       element: usersSelect({
         action_id: 'recipient',
         placeholder: M.recipientPlaceholder,
+        initial_user: recipientId,
       }),
     }),
     input({
@@ -125,8 +129,13 @@ export async function writeModal(env: Env): Promise<Record<string, unknown>> {
   })
 }
 
-export async function openWriteModal(env: Env, userId: string, triggerId?: string): Promise<void> {
-  await openView(env, userId, await writeModal(env), triggerId)
+export async function openWriteModal(
+  env: Env,
+  userId: string,
+  triggerId?: string,
+  recipientId?: string
+): Promise<void> {
+  await openView(env, userId, await writeModal(env, recipientId), triggerId)
 }
 
 type Errors = Record<string, string>

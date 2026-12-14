@@ -13,6 +13,7 @@ const need = [
   ['a scheduled handler', /scheduled\s*[:(]/],
   ['the /slack/events route', /['"]\/slack\/events['"]/],
   ['the /slack/interactivity route', /['"]\/slack\/interactivity['"]/],
+  ['the /slack/commands route', /['"]\/slack\/commands['"]/],
   ['request signature verification', /verifySlackSignature/],
 ]
 

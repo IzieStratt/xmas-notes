@@ -17,6 +17,7 @@ const DRAFTS = {
     "Hi! I'm xmas notes. Write a Christmas note for anyone in this workspace, a human checks it, and they get it at their local midnight on 25 December. Need help? Ask in <#{help_channel}>.",
   dmNudge: 'Want to send a note? Use the button below.',
   writeButton: 'Write a note',
+  slashRetry: "couldn't open the note box - try `/send-note` again in a second.", 
 
   // --- app home ---
   homeTitle: 'xmas notes',

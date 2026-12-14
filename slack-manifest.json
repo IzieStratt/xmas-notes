@@ -12,7 +12,16 @@
       "home_tab_enabled": true,
       "messages_tab_enabled": true,
       "messages_tab_read_only_enabled": false
-    }
+    },
+    "slash_commands": [
+      {
+        "command": "/send-note",
+        "url": "https://xmas-notes.jacob-navaratne.workers.dev/slack/commands",
+        "description": "Write a Christmas note for someone",
+        "usage_hint": "[@user]",
+        "should_escape": false
+      }
+    ]
   },
   "oauth_config": {
     "scopes": {

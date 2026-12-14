@@ -3,6 +3,7 @@
 // Slack work goes through ctx.waitUntil so we acknowledge in under 3 seconds.
 
 import { parseSlackBody } from './body'
+import { handleSlashCommand } from './slash-command'
 import type { Env } from './config'
 import { runCron } from './cron'
 import { handleEvent } from './events'
@@ -69,6 +70,15 @@ export default {
           },
         }
       )
+    }
+
+    // Slash commands post a plain form, not the JSON payload envelope.
+    if (request.method === 'POST' && url.pathname === '/slack/commands') {
+      const raw = await request.text()
+      if (!(await verifyRequest(request, env, raw))) {
+        return new Response('invalid signature', { status: 401 })
+      }
+      return handleSlashCommand(env, new URLSearchParams(raw), ctx)
     }
 
     if (
