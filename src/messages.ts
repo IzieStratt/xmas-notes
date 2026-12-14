@@ -32,10 +32,13 @@ const DRAFTS = {
   bulkRowAnon: '(anon)',
   bulkRowBad: ':warning: line {line}: {reason}',
   bulkMoreRows: '…and {n} more rows',
-  bulkSendButton: 'Send {n} notes',
+  bulkSendButton: 'Send {n} for review',
+  bulkReviewNote:
+    'these go to the review channel like normal notes - someone other than you has to approve them.',
   bulkCancel: 'Cancel',
   bulkCancelled: 'Cancelled. Nothing was sent.',
-  bulkSent: "Sent {n} notes. They arrive at each recipient's local midnight on 25 December.",
+  bulkSent:
+    'Queued {n} notes for review. They arrive at each recipient\'s local midnight on 25 December once approved.',
   bulkSkipped: '{n} skipped.',
   bulkNoRows: "couldn't find any rows in that",
   bulkTooMany: 'too many rows (max {max})',
@@ -46,6 +49,8 @@ const DRAFTS = {
   bulkErrTooLong: 'message is over 2000 characters',
   bulkErrAnon: 'anonymous must be yes or no',
   bulkErrOptedOut: 'recipient opted out',
+  errSelfBulkReview:
+    ":eyes: you can't review notes you sent by bulk - another reviewer has to approve or deny them.",
   slashRetry: "couldn't open the note box - try `/send-note` again in a second.",
   slashNotFound: "couldn't find `{name}` - pick them from the dropdown in the box that just opened.", 
 

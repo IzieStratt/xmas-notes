@@ -6,7 +6,8 @@
 import { actions, button, context, divider, input, modal, plainTextInput, section, type Block } from './blocks'
 import type { Env } from './config'
 import { refreshDigest } from './digest'
-import { approveNote, insertNote } from './notes'
+import { postCardToReview } from './flow-send'
+import { approveNote, getNote, insertNote } from './notes'
 import { M, fmt } from './messages'
 import { ensurePerson, getPerson } from './people'
 import { isOn, parseAllowList, allSettings } from './settings'
@@ -257,9 +258,9 @@ export function bulkDoneView(sent: number, skipped: number): Record<string, unkn
   }
 }
 
-// Sends every valid row as an approved note from the uploader. Bulk notes
-// skip review (the preview is the check) and the public feed line, which
-// would otherwise take one line per row.
+// Queues every valid row as a normal pending note with a review card, exactly
+// as if the form had been submitted once per row. Notes created this way are
+// flagged bulk, which stops the uploader from reviewing their own batch.
 export async function runBulkSend(
   env: Env,
   actorId: string,
@@ -282,8 +283,16 @@ export async function runBulkSend(
         anonymous: row.anonymous,
         kind: null,
         demo,
+        bulk: true,
       })
-      await approveNote(env.DB, noteId, 'bulk')
+      // Demo auto-approves straight away; everything else goes to the queue.
+      if (demo) {
+        const note = await getNote(env.DB, noteId)
+        if (note) await approveNote(env.DB, noteId, 'demo')
+      } else {
+        const note = await getNote(env.DB, noteId)
+        if (note) await postCardToReview(env, note)
+      }
       sent += 1
     } catch (err) {
       console.error('bulk row failed', String(err))

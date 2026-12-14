@@ -36,6 +36,8 @@ export interface Note {
   review_redacted: number
   // 1 when the note was written in demo mode: it follows the demo clock.
   demo: number
+  // 1 when the note came from a bulk upload: the uploader cannot review it.
+  bulk: number
 }
 
 // Caps count only pending, approved and sent.
@@ -54,11 +56,12 @@ export async function insertNote(
     anonymous: boolean
     kind?: string | null
     demo?: boolean
+    bulk?: boolean
   }
 ): Promise<number> {
   const result = await db
     .prepare(
-      'INSERT INTO notes (sender_id, recipient_id, body, anonymous, status, created_at, kind, demo) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)'
+      'INSERT INTO notes (sender_id, recipient_id, body, anonymous, status, created_at, kind, demo, bulk) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)'
     )
     .bind(
       note.sender_id,
@@ -68,7 +71,8 @@ export async function insertNote(
       'pending',
       nowIso(),
       note.kind ?? null,
-      note.demo ? 1 : 0
+      note.demo ? 1 : 0,
+      note.bulk ? 1 : 0
     )
     .run()
   return result.meta.last_row_id as number

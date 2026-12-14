@@ -41,6 +41,14 @@ async function guardReviewer(env: Env, actorId: string): Promise<boolean> {
   return false
 }
 
+// Bulk notes are reviewed by someone other than the uploader. A single note
+// sent by hand can still be approved by the person who wrote it.
+async function blockBulkSelfReview(env: Env, actorId: string, note: Note): Promise<boolean> {
+  if (note.bulk !== 1 || note.sender_id !== actorId) return false
+  await postEphemeral(env, env.REVIEW_CHANNEL_ID, actorId, M.errSelfBulkReview).catch(() => {})
+  return true
+}
+
 async function cardText(env: Env, note: Note): Promise<string> {
   const info = await cardInfoFor(env, note.recipient_id)
   return fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName })
@@ -100,6 +108,7 @@ export async function runApprove(env: Env, actorId: string, noteId: number): Pro
   if (!(await guardReviewer(env, actorId))) return
   const note = await getNote(env.DB, noteId)
   if (!note || note.status !== 'pending') return
+  if (await blockBulkSelfReview(env, actorId, note)) return
   // A second click, or a withdrawal that landed first, stops here.
   if (!(await approveNote(env.DB, noteId, actorId))) return
   const fresh = await getNote(env.DB, noteId)
@@ -209,6 +218,7 @@ async function runReject(
   if (!(await guardReviewer(env, actorId))) return
   const note = await getNote(env.DB, noteId)
   if (!note || note.status !== 'pending') return
+  if (await blockBulkSelfReview(env, actorId, note)) return
   const rejected = await rejectNote(env.DB, noteId, {
     by: actorId,
     reason,
@@ -295,6 +305,7 @@ async function runRetract(env: Env, actorId: string, noteId: number, reason: str
   if (!(await guardReviewer(env, actorId))) return
   const note = await getNote(env.DB, noteId)
   if (!note || note.status !== 'approved') return
+  if (await blockBulkSelfReview(env, actorId, note)) return
   if (!(await retractToPending(env.DB, noteId))) return
   const fresh = await getNote(env.DB, noteId)
   if (!fresh) return
