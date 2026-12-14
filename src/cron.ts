@@ -324,8 +324,14 @@ async function announceMilestones(env: Env): Promise<void> {
   const reached = Math.floor(total / MILESTONE_STEP) * MILESTONE_STEP
   if (reached < MILESTONE_STEP) return
 
+  // 50 was announced while D1 writes were blocked, so its marker never saved;
+  // start from there rather than repeating it after the reset.
+  const settings = await allSettings(env.DB)
+  const last = Math.max(MILESTONE_STEP, Number.parseInt(settings.milestone_last || '0', 10) || 0)
+
   // Claim the milestone first: if the write fails (limit, outage) nothing is
   // posted, so the announcement can never repeat every minute.
+  if (reached <= last) return
   const claim = await env.DB
     .prepare(
       `INSERT INTO settings (key, value) VALUES ('milestone_last', ?1)
