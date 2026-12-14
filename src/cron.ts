@@ -28,7 +28,7 @@ import {
 import { getPerson } from './people'
 import { buildDeliveryMessages } from './delivery'
 import { allSettings, clearSettingsCache, getIsoSetting, setSettings } from './settings'
-import { addPin, openDm, postMessage } from './slack'
+import { addPin, apiGet, openDm, postMessage } from './slack'
 import { userTzOrNull } from './users'
 
 export async function runCron(env: Env): Promise<void> {
@@ -48,6 +48,7 @@ export async function runCron(env: Env): Promise<void> {
     ['schedule', scheduleChristmas, now],
     ['deliver', deliverAll, now],
     ['blank', blankOldBodies, real],
+    ['directory', indexUsers, real],
     ['digest', ensureDigest, real],
   ]
   for (const [name, fn, at] of steps) {
@@ -311,6 +312,57 @@ async function blankOldBodies(env: Env, now: Date): Promise<void> {
     )
     .bind(cutoff)
     .run()
+}
+
+// --- user directory: a few pages per run, cycling forever ---
+// Hack Club has tens of thousands of members; /send-note needs name -> id in
+// well under a second, so the whole list is walked slowly in the background.
+
+const DIRECTORY_PAGES_PER_RUN = 4
+
+async function indexUsers(env: Env): Promise<void> {
+  const settings = await allSettings(env.DB)
+  let cursor = settings.users_cursor ?? ''
+  for (let page = 0; page < DIRECTORY_PAGES_PER_RUN; page++) {
+    const data = await apiGet(env, 'users.list', {
+      limit: 1000,
+      cursor: cursor || undefined,
+    })
+    const members = (data.members ?? []) as {
+      id: string
+      name?: string
+      real_name?: string
+      deleted?: boolean
+      is_bot?: boolean
+      is_app_user?: boolean
+      profile?: { display_name?: string; real_name?: string }
+    }[]
+    if (members.length > 0) {
+      const statement = env.DB.prepare(
+        `INSERT INTO user_names (user_id, name, display, real, bot, deleted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(user_id) DO UPDATE SET
+           name = excluded.name, display = excluded.display, real = excluded.real,
+           bot = excluded.bot, deleted = excluded.deleted`
+      )
+      const bound = members.map((m) =>
+        statement.bind(
+          m.id,
+          (m.name ?? '').toLowerCase(),
+          (m.profile?.display_name ?? '').toLowerCase(),
+          (m.real_name ?? m.profile?.real_name ?? '').toLowerCase(),
+          m.is_bot || m.is_app_user ? 1 : 0,
+          m.deleted ? 1 : 0
+        )
+      )
+      for (let i = 0; i < bound.length; i += 50) {
+        await env.DB.batch(bound.slice(i, i + 50))
+      }
+    }
+    cursor = data.response_metadata?.next_cursor || ''
+    if (!cursor) break
+  }
+  await setSettings(env.DB, { users_cursor: cursor })
 }
 
 // --- the pinned digest exists from the first run, even with an empty queue ---

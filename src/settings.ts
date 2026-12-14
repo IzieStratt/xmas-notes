@@ -21,6 +21,7 @@ const DEFAULTS: Record<string, string> = {
   digest_channel: '',
   digest_pinned: '',
   stats_canvas_url: '',
+  users_cursor: '',
 }
 
 export function isOn(value: string | undefined): boolean {

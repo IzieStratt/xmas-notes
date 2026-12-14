@@ -128,8 +128,12 @@ export async function resolveRecipientFast(env: Env, raw: string): Promise<strin
   const mention = raw.trim().match(/^<@([UW][A-Z0-9]+)(?:\|[^>]*?)?>$/)
   if (mention) return acceptId(env, mention[1] as string)
   if (/^[UW][A-Z0-9]{8,}$/.test(input)) return acceptId(env, input)
-  if (listCache && Date.now() - listCache.at < LIST_TTL_MS) {
-    return matchName(listCache.users, input)
+  // First the directory the cron fills: instant and complete once warmed.
+  try {
+    const fromIndex = await lookupDirectory(env.DB, input)
+    if (fromIndex) return fromIndex
+  } catch {
+    // directory may not exist yet on a fresh database: fall through
   }
   try {
     const data = await apiGet(env, 'users.list', { limit: 1000 })
@@ -139,6 +143,31 @@ export async function resolveRecipientFast(env: Env, raw: string): Promise<strin
   } catch {
     return null
   }
+}
+
+async function lookupDirectory(db: D1Database, needleRaw: string): Promise<string | null> {
+  const needle = needleRaw.trim().toLowerCase()
+  if (!needle) return null
+  const exact = await db
+    .prepare(
+      `SELECT user_id FROM user_names
+       WHERE bot = 0 AND deleted = 0 AND (name = ?1 OR display = ?1 OR real = ?1)
+       LIMIT 1`
+    )
+    .bind(needle)
+    .first<{ user_id: string }>()
+  if (exact) return exact.user_id
+  const like = `%${needle}%`
+  const loose = await db
+    .prepare(
+      `SELECT user_id FROM user_names
+       WHERE bot = 0 AND deleted = 0 AND (display LIKE ?1 OR real LIKE ?1 OR name LIKE ?1)
+       LIMIT 2`
+    )
+    .bind(like)
+    .all<{ user_id: string }>()
+  const rows = loose.results ?? []
+  return rows.length === 1 ? (rows[0] as { user_id: string }).user_id : null
 }
 
 function matchName(users: SlackUser[], needleRaw: string): string | null {
