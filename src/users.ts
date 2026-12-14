@@ -120,6 +120,38 @@ function sendable(user: SlackUser): boolean {
 
 // Resolve a modal recipient field: an <@U...> mention, a bare user id, or a
 // display / real / user name (exact first, then a unique substring match).
+// One page of users, cached: fast enough to prefill a modal before Slack's
+// 3-second slash-command deadline. Misses simply mean no prefill.
+export async function resolveRecipientFast(env: Env, raw: string): Promise<string | null> {
+  const input = raw.trim().replace(/^@/, '')
+  if (!input) return null
+  const mention = raw.trim().match(/^<@([UW][A-Z0-9]+)(?:\|[^>]*?)?>$/)
+  if (mention) return acceptId(env, mention[1] as string)
+  if (/^[UW][A-Z0-9]{8,}$/.test(input)) return acceptId(env, input)
+  if (listCache && Date.now() - listCache.at < LIST_TTL_MS) {
+    return matchName(listCache.users, input)
+  }
+  try {
+    const data = await apiGet(env, 'users.list', { limit: 1000 })
+    const users = (data.members as SlackUser[] | undefined) ?? []
+    listCache = { at: Date.now(), users }
+    return matchName(users, input)
+  } catch {
+    return null
+  }
+}
+
+function matchName(users: SlackUser[], needleRaw: string): string | null {
+  const needle = needleRaw.toLowerCase()
+  const candidates = users.filter(sendable)
+  const exact = candidates.find((u) =>
+    [displayName(u, u.id), u.name, u.real_name].some((n) => n && n.trim().toLowerCase() === needle)
+  )
+  if (exact) return exact.id
+  const loose = candidates.filter((u) => displayName(u, u.id).toLowerCase().includes(needle))
+  return loose.length === 1 ? (loose[0] as SlackUser).id : null
+}
+
 export async function resolveRecipient(env: Env, raw: string): Promise<string | null> {
   const input = raw.trim()
   if (!input) return null
