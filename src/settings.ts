@@ -22,6 +22,8 @@ const DEFAULTS: Record<string, string> = {
   digest_pinned: '',
   stats_canvas_url: '',
   users_cursor: '',
+  bulk_access: '',
+  public_url: 'https://xmas-notes.jacob-navaratne.workers.dev',
 }
 
 export function isOn(value: string | undefined): boolean {

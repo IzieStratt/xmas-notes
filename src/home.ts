@@ -15,9 +15,10 @@ import { publishHome } from './slack'
 import { permalink } from './digest'
 import { fmtUtc, withdrawDeadline } from './time'
 import { userDisplayMrkdwn, userTz } from './users'
+import { bulkTemplateUrl, isBulkAllowed } from './bulk'
 import type { Env } from './config'
 
-export type HomePage = 'notes' | 'admin'
+export type HomePage = 'notes' | 'admin' | 'bulk'
 
 // Whether a note can still be withdrawn, and how its line reads. Pure: the
 // timezone is looked up once per note by the caller, not twice.
@@ -81,19 +82,45 @@ export async function submissionsGate(
   return { open: true, reason: '' }
 }
 
-function tabBar(current: HomePage): Block {
-  return actions(
+function tabBar(current: HomePage, showAdmin: boolean, showBulk: boolean): Block {
+  const tabs: Block[] = [
     button({
       action_id: 'home_tab_notes',
       text: M.homeTabNotes,
       style: current === 'notes' ? 'primary' : undefined,
     }),
-    button({
-      action_id: 'home_tab_admin',
-      text: M.homeTabAdmin,
-      style: current === 'admin' ? 'primary' : undefined,
-    })
-  )
+  ]
+  if (showAdmin) {
+    tabs.push(
+      button({
+        action_id: 'home_tab_admin',
+        text: M.homeTabAdmin,
+        style: current === 'admin' ? 'primary' : undefined,
+      })
+    )
+  }
+  if (showBulk) {
+    tabs.push(
+      button({
+        action_id: 'home_tab_bulk',
+        text: M.homeTabBulk,
+        style: current === 'bulk' ? 'primary' : undefined,
+      })
+    )
+  }
+  return actions(...tabs)
+}
+
+// Bulk settings (BETA): only people on the bulk access list, admins included.
+async function bulkPage(env: Env): Promise<Block[]> {
+  const s = await allSettings(env.DB)
+  return [
+    section(M.bulkIntro),
+    actions(
+      button({ action_id: 'bulk_download', text: M.bulkDownload, url: bulkTemplateUrl(env, s) }),
+      button({ action_id: 'bulk_upload', text: M.bulkUpload, style: 'primary' })
+    ),
+  ]
 }
 
 // The admin page: one glance grid (event, queue, people, demo), the actions
@@ -188,15 +215,21 @@ export async function homeBlocks(
 ): Promise<Block[]> {
   const { person } = await ensurePerson(env.DB, userId)
   const admin = isAdmin(env, person)
+  const bulk = isBulkAllowed(await allSettings(env.DB), userId)
   const wanted: HomePage = page ?? ((person.home_tab as HomePage) || 'notes')
-  const current: HomePage = admin && wanted === 'admin' ? 'admin' : 'notes'
+  const current: HomePage =
+    wanted === 'admin' && admin ? 'admin' : wanted === 'bulk' && bulk ? 'bulk' : 'notes'
   const now = await nowFor(env, person)
 
   const blocks: Block[] = [header(M.homeTitle)]
-  if (admin) blocks.push(tabBar(current))
+  if (admin || bulk) blocks.push(tabBar(current, admin, bulk))
 
   if (current === 'admin') {
     blocks.push(...(await adminPage(env)))
+    return blocks
+  }
+  if (current === 'bulk') {
+    blocks.push(...(await bulkPage(env)))
     return blocks
   }
 

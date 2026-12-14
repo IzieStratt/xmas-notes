@@ -94,6 +94,7 @@ const SETTINGS_FIELDS: SettingsField[] = [
   { block: 'block_set_anon', action: 'anon', key: 'allow_anonymous', label: 'setAllowAnonymous', kind: 'toggle' },
   { block: 'block_set_withdraw', action: 'withdraw', key: 'allow_withdraw', label: 'setAllowWithdraw', kind: 'toggle' },
   { block: 'block_set_allowlist', action: 'allowlist', key: 'sender_allowlist', label: 'setSenderAllowlist', kind: 'users', hint: 'setAllowlistHint', optional: true },
+  { block: 'block_set_bulk', action: 'bulk', key: 'bulk_access', label: 'setBulkAccess', kind: 'users', hint: 'setBulkAccessHint', optional: true },
   { block: 'block_cap_pair', action: 'cap_pair', key: 'cap_pair', label: 'setCapPair', kind: 'cap' },
   { block: 'block_cap_sender', action: 'cap_sender', key: 'cap_sender', label: 'setCapSender', kind: 'cap' },
   { block: 'block_cap_recipient', action: 'cap_recipient', key: 'cap_recipient', label: 'setCapRecipient', kind: 'cap' },
@@ -135,7 +136,7 @@ function settingsField(field: SettingsField, current: Record<string, string>): B
 const TIME_FIELDS = () => SETTINGS_FIELDS.filter((f) => f.kind === 'time')
 const PERM_FIELDS = () => SETTINGS_FIELDS.filter((f) => f.kind === 'toggle')
 const CAP_FIELDS = () => SETTINGS_FIELDS.filter((f) => f.kind === 'cap')
-const ALLOW_FIELD = () => SETTINGS_FIELDS.find((f) => f.kind === 'users')!
+const USERS_FIELDS = () => SETTINGS_FIELDS.filter((f) => f.kind === 'users')
 
 // Three small screens instead of one long one. Each opens on its own, reads
 // top to bottom without scrolling, and saves just its own group.
@@ -169,7 +170,7 @@ export async function adminPermissionsModal(env: Env): Promise<Record<string, un
           initial: perms.filter((f) => isOn(s[f.key])).map((f) => f.key),
         }),
       }),
-      settingsField(ALLOW_FIELD(), s),
+      ...USERS_FIELDS().map((f) => settingsField(f, s)),
     ],
   })
 }
@@ -236,7 +237,7 @@ export async function submitAdminSettings(
   } else if (callback === 'admin_settings_limits') {
     updates = collectSettings(CAP_FIELDS(), values, errors)
   } else {
-    updates = collectSettings([ALLOW_FIELD()], values, errors)
+    updates = collectSettings(USERS_FIELDS(), values, errors)
     // One tick list holds every permission switch.
     const ticks: string[] = (values.block_set_flags?.flags?.selected_options ?? []).map(
       (o: { value: string }) => o.value

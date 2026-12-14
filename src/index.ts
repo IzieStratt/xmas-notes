@@ -3,6 +3,7 @@
 // Slack work goes through ctx.waitUntil so we acknowledge in under 3 seconds.
 
 import { parseSlackBody } from './body'
+import { BULK_TEMPLATE_CSV } from './bulk'
 import { handleSlashCommand } from './slash-command'
 import type { Env } from './config'
 import { runCron } from './cron'
@@ -48,6 +49,16 @@ export default {
 
     // Machine-readable status for a shields.io endpoint badge: the same D1
     // check as `/`, in JSON.
+    if (request.method === 'GET' && url.pathname === '/bulk-template.csv') {
+      return new Response(BULK_TEMPLATE_CSV, {
+        headers: {
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': 'attachment; filename="bulk-notes-template.csv"',
+          'cache-control': 'no-store',
+        },
+      })
+    }
+
     if (request.method === 'GET' && url.pathname === '/status.json') {
       let ok = true
       try {

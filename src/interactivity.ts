@@ -39,6 +39,14 @@ import {
   submitRetract,
 } from './flow-review'
 import { openWriteModal, submitWrite } from './flow-send'
+import {
+  bulkUploadModal,
+  isBulkAllowed,
+  runBulkCancel,
+  runBulkSend,
+  submitBulkUpload,
+} from './bulk'
+import { allSettings } from './settings'
 import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
 import { ensurePerson, setHomeTab } from './people'
@@ -94,6 +102,10 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
     const { person } = await ensurePerson(env.DB, actor)
     if (!isAdmin(env, person)) return
   }
+  // Bulk settings (BETA): everyone, admins included, must be on the list.
+  if (actionId.startsWith('bulk_')) {
+    if (!isBulkAllowed(await allSettings(env.DB), actor)) return
+  }
 
   // The demo switch also sits on the home tab, and a home view cannot be
   // updated as a modal.
@@ -110,6 +122,11 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
   if (actionId.startsWith('admin_demo_remove')) {
     return runDemoRemove(env, actor, action.value, payload.view?.id)
   }
+  if (actionId.startsWith('bulk_send')) {
+    const batchId = Number(actionId.split(':')[1] ?? action.value)
+    const viewId = payload.view?.type === 'modal' ? payload.view.id : undefined
+    return runBulkSend(env, actor, batchId, viewId)
+  }
 
   switch (actionId) {
     case 'write_note':
@@ -120,6 +137,16 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openView(env, actor, optOutWarnModal(), trigger)
     case 'opt_in':
       return runOptIn(env, actor)
+    case 'bulk_upload':
+      return openView(env, actor, bulkUploadModal(), trigger)
+    case 'bulk_cancel':
+      return runBulkCancel(env, actor, Number(action.value), payload.view?.id)
+    case 'home_tab_bulk': {
+      if (!isBulkAllowed(await allSettings(env.DB), actor)) return
+      await setHomeTab(env.DB, actor, 'bulk')
+      await republishHome(env, actor, 'bulk')
+      return
+    }
     case 'note_thanks':
       return runThanks(env, actor, String(action.value ?? ''))
     case 'admin_stats_canvas':
@@ -199,6 +226,8 @@ async function dispatchView(
       return submitEraseAll(env, payload, ctx)
     case 'mailbox_clear_confirm':
       return submitMailboxClear(env, payload, ctx)
+    case 'bulk_upload':
+      return submitBulkUpload(env, payload)
     case 'admin_roles':
       return submitAdminRoles(env, payload, ctx)
     case 'admin_bans':
