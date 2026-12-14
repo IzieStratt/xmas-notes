@@ -318,7 +318,7 @@ async function blankOldBodies(env: Env, now: Date): Promise<void> {
 // Hack Club has tens of thousands of members; /send-note needs name -> id in
 // well under a second, so the whole list is walked slowly in the background.
 
-const DIRECTORY_PAGES_PER_RUN = 4
+const DIRECTORY_PAGES_PER_RUN = 12
 
 async function indexUsers(env: Env): Promise<void> {
   const settings = await allSettings(env.DB)
