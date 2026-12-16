@@ -23,7 +23,7 @@ This a slack-contained bot used for sending optionally anon christmas notes to y
 
 Learn how the bot works and what it does :)
 
-- Send a message to the bot using the App Home or using DMs
+- Send a message to the bot using the App Home or using DMs or even using our new command: `/send-note` and optionally @ the user after the command to pre-fill the user!
 - A human reviewer checks the message, approves or rejects it and it is logged.
 - It is logged, and queued, and can be withdrawn whenever you want, right up to 1 hour before Christmas Day.
 - On christmas day, at local midnight, the bot releases all the notes for them!
