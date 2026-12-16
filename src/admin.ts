@@ -795,7 +795,17 @@ export async function adminNumbersModal(env: Env): Promise<Record<string, unknow
 
 // --- stats canvas ---
 
-async function statsMarkdown(env: Env): Promise<string> {
+export function statsHash(md: string): string {
+  // FNV-1a: stable, small, good enough to notice changed numbers.
+  let h = 0x811c9dc5
+  for (let i = 0; i < md.length; i++) {
+    h ^= md.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h.toString(16)
+}
+
+export async function statsMarkdown(env: Env): Promise<string> {
   const [counts, optedOut, admins, s] = await Promise.all([
     statusCounts(env.DB),
     countOptedOut(env.DB),
@@ -863,13 +873,16 @@ export async function runStatsCanvas(env: Env, actorId: string): Promise<void> {
   try {
     if (canvasId) {
       await editCanvas(env, canvasId, md)
+      await setSettings(env.DB, { stats_canvas_hash: statsHash(md) })
       await postMessage(env, { channel: dm, text: fmt(M.statsCanvasLink, { url: saved }) })
       return
     }
     const id = await createCanvas(env, M.statsCanvasTitle.replace('{app}', M.homeTitle), md)
+    const url = `https://app.slack.com/docs/${id}`
+    await setSettings(env.DB, { stats_canvas_url: url, stats_canvas_hash: statsHash(md) })
     await postMessage(env, {
       channel: dm,
-      text: fmt(M.statsCanvasLink, { url: `https://app.slack.com/docs/${id}` }),
+      text: fmt(M.statsCanvasLink, { url }),
     })
   } catch (err) {
     console.error('canvas failed', String(err))

@@ -25,6 +25,9 @@ const DEFAULTS: Record<string, string> = {
   bulk_access: '',
   public_url: 'https://xmas-notes.jacob-navaratne.workers.dev',
   milestone_last: '',
+  stats_canvas_hash: '',
+  stats_canvas_attempt_hash: '',
+  stats_canvas_attempt_at: '',
 }
 
 export function isOn(value: string | undefined): boolean {
