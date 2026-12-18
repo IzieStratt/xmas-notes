@@ -23,6 +23,7 @@ const DEFAULTS: Record<string, string> = {
   stats_canvas_url: '',
   users_cursor: '',
   bulk_access: '',
+  image_access: '',
   public_url: 'https://xmas-notes.jacob-navaratne.workers.dev',
   milestone_last: '',
   stats_canvas_hash: '',

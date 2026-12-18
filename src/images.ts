@@ -5,7 +5,7 @@
 
 import type { Env } from './config'
 import { M } from './messages'
-import { allSettings } from './settings'
+import { allSettings, parseAllowList } from './settings'
 import { apiGet } from './slack'
 
 export const MAX_IMAGES_PER_NOTE = 3
@@ -14,6 +14,12 @@ export const MAX_IMAGE_BYTES = 4_000_000
 const CHUNK_BYTES = 36 * 1024
 
 export class ImageError extends Error {}
+
+// Image attachments are in BETA like bulk settings: everyone, admins
+// included, has to be on the image_access list to attach one.
+export function isImageAllowed(settings: Record<string, string>, userId: string): boolean {
+  return parseAllowList(settings.image_access).includes(userId)
+}
 
 export function imageId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16))

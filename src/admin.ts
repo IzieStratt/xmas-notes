@@ -96,6 +96,7 @@ const SETTINGS_FIELDS: SettingsField[] = [
   { block: 'block_set_withdraw', action: 'withdraw', key: 'allow_withdraw', label: 'setAllowWithdraw', kind: 'toggle' },
   { block: 'block_set_allowlist', action: 'allowlist', key: 'sender_allowlist', label: 'setSenderAllowlist', kind: 'users', hint: 'setAllowlistHint', optional: true },
   { block: 'block_set_bulk', action: 'bulk', key: 'bulk_access', label: 'setBulkAccess', kind: 'users', hint: 'setBulkAccessHint', optional: true },
+  { block: 'block_set_images', action: 'images', key: 'image_access', label: 'setImageAccess', kind: 'users', hint: 'setImageAccessHint', optional: true },
   { block: 'block_cap_pair', action: 'cap_pair', key: 'cap_pair', label: 'setCapPair', kind: 'cap' },
   { block: 'block_cap_sender', action: 'cap_sender', key: 'cap_sender', label: 'setCapSender', kind: 'cap' },
   { block: 'block_cap_recipient', action: 'cap_recipient', key: 'cap_recipient', label: 'setCapRecipient', kind: 'cap' },

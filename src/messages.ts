@@ -119,8 +119,8 @@ const DRAFTS = {
   recipientPlaceholder: 'Their name or @mention',
   bodyLabel: 'Your note',
   bodyPlaceholder: 'Up to 2000 characters. Formatting like *bold* and links works.',
-  imageLabel: 'Images',
-  imageHint: 'Optional. Up to 3 images, 4 MB each: jpg, png, gif or webp.',
+  imageLabel: 'Images (BETA)',
+  imageHint: 'Optional BETA. Up to 3 images, 4 MB each: jpg, png, gif or webp.',
   imageAlt: 'Image attached to a christmas note',
   anonLabel: 'Send anonymously',
   anonHint: 'Reviewers will still see who sent it. The recipient will not.',
@@ -144,6 +144,8 @@ const DRAFTS = {
   errImageTooBig: 'Images must be 4 MB or smaller.',
   errImageFailed: "I couldn't load one of those images. Try attaching it again.",
   errImageScope: "Image uploads aren't enabled yet. Ask an admin to reinstall the app.",
+  errImageNotAllowed:
+    "Image attachments are in beta and you're not on the list yet. Ask in the help channel.",
 
   // --- sender confirmation (stored ts, threaded) ---
   onItsWay: 'Your note to {recipient} is on its way to a reviewer.',
@@ -330,6 +332,9 @@ const DRAFTS = {
   setAllowAnonymous: 'Allow anonymous notes',
   setBulkAccess: 'Bulk settings BETA access',
   setBulkAccessHint: 'Who can open the Bulk tab. Everyone, admins included, must be on this list.',
+  setImageAccess: 'Image attachments BETA access',
+  setImageAccessHint:
+    'Who can attach images to notes. Everyone, admins included, must be on this list.',
   setAllowWithdraw: 'Allow withdrawing after approval',
   setSenderAllowlist: 'Who may send notes',
   setAllowlistHint: 'Leave empty to let everyone send.',
