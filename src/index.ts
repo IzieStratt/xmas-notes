@@ -9,6 +9,7 @@ import type { Env } from './config'
 import { runCron } from './cron'
 import { handleEvent } from './events'
 import { handleInteractivity } from './interactivity'
+import { getImage } from './images'
 import { M } from './messages'
 import { verifySlackSignature } from './verify'
 
@@ -81,6 +82,29 @@ export default {
           },
         }
       )
+    }
+
+    // Attached images. The unguessable id is the capability: nothing links to
+    // one until a review card or the delivery includes it.
+    if (request.method === 'GET' && url.pathname.startsWith('/img/')) {
+      const id = url.pathname.slice('/img/'.length)
+      if (!/^[a-f0-9]{24,64}$/.test(id)) return new Response('not found', { status: 404 })
+      let image: { mime: string; bytes: Uint8Array } | null
+      try {
+        image = await getImage(env, id)
+      } catch {
+        return new Response('database unavailable', { status: 503 })
+      }
+      if (!image) return new Response('not found', { status: 404 })
+      return new Response(image.bytes as unknown as BodyInit, {
+        headers: {
+          'content-type': image.mime,
+          'content-length': String(image.bytes.length),
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'",
+          'cache-control': 'public, max-age=31536000, immutable',
+        },
+      })
     }
 
     // Slash commands post a plain form, not the JSON payload envelope.

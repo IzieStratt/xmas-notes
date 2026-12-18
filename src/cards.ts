@@ -2,7 +2,7 @@
 // to send what to whom, the note itself in a quote box, and exactly two
 // buttons. Nothing else to read, nothing else to click.
 
-import { actions, button, context, section, type Block } from './blocks'
+import { actions, button, context, imageBlock, section, type Block } from './blocks'
 import { escapeNames } from './escape'
 import { kindEmoji } from './kinds'
 import { M, fmt } from './messages'
@@ -13,6 +13,13 @@ export interface CardInfo {
   n: number // recipient's total against the cap
   cap: number
   recipientName: string // already escaped for display, or a live mention
+  images: string[] // /img/<id> urls attached to the note
+}
+
+// Attached images sit between the note and the reviewer facts, so a reviewer
+// sees everything the recipient would get before clicking approve.
+function imageBlocks(info: CardInfo): Block[] {
+  return (info.images ?? []).map((url) => imageBlock(url, M.imageAlt))
 }
 
 // Both ends are ids: the copy wraps each one in <@…>, so a display name here
@@ -51,7 +58,13 @@ export function pendingCard(
   info: CardInfo,
   retracted?: { by: string; reason: string }
 ): Block[] {
-  const blocks = [requestLine(note), ...quotedSections(note.body), capLine(note, info), reviewButtons(note)]
+  const blocks = [
+    requestLine(note),
+    ...quotedSections(note.body),
+    ...imageBlocks(info),
+    capLine(note, info),
+    reviewButtons(note),
+  ]
   if (retracted) {
     blocks.push(context(fmt(M.cardRetracted, { by: retracted.by, reason: escapeNames(retracted.reason) })))
   }
@@ -62,6 +75,7 @@ export function approvedCard(note: Note, info: CardInfo): Block[] {
   return [
     requestLine(note),
     ...quotedSections(note.body),
+    ...imageBlocks(info),
     capLine(note, info),
     section(
       fmt(M.cardApproved, {
@@ -76,7 +90,13 @@ export function approvedCard(note: Note, info: CardInfo): Block[] {
 }
 
 function verdictCard(note: Note, info: CardInfo, verdict: string): Block[] {
-  return [requestLine(note), ...quotedSections(note.body), capLine(note, info), section(verdict)]
+  return [
+    requestLine(note),
+    ...quotedSections(note.body),
+    ...imageBlocks(info),
+    capLine(note, info),
+    section(verdict),
+  ]
 }
 
 export function rejectedCard(note: Note, info: CardInfo): Block[] {

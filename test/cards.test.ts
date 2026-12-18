@@ -12,7 +12,7 @@ const note = {
   reviewed_by: 'U0REVIEWER1',
 } as Note
 
-const info = { n: 1, cap: 25, recipientName: 'Ada &amp; co' }
+const info = { n: 1, cap: 25, recipientName: 'Ada &amp; co', images: [] }
 
 describe('review cards', () => {
   test('the request line mentions both people by id, never by display name', () => {

@@ -25,6 +25,21 @@ export function context(...texts: string[]): Block {
   }
 }
 
+export function imageBlock(url: string, alt: string): Block {
+  return { type: 'image', image_url: url, alt_text: alt }
+}
+
+export function fileInput(opts: {
+  action_id: string
+  max_files?: number
+  filetypes?: string[]
+}): Block {
+  const el: Block = { type: 'file_input', action_id: opts.action_id }
+  if (opts.max_files) el.max_files = opts.max_files
+  if (opts.filetypes) el.filetypes = opts.filetypes
+  return el
+}
+
 export function divider(): Block {
   return { type: 'divider' }
 }

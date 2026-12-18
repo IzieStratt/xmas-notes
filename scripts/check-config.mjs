@@ -46,6 +46,7 @@ if (manifest) {
     'channels:read',
     'groups:read',
     'pins:write',
+    'files:read',
   ]) {
     if (!scopes.has(need)) errors.push(`slack-manifest.json is missing the ${need} scope`)
   }

@@ -71,7 +71,7 @@ export async function runOptOut(env: Env, userId: string): Promise<void> {
       // Update the review card so the queue shows why it vanished.
       const fresh = await getNote(env.DB, note.id)
       if (fresh?.review_ts) {
-        const info = await cardInfoFor(env, fresh.recipient_id)
+        const info = await cardInfoFor(env, fresh)
         await editCard(env, fresh, cancelledCard(fresh, info))
       }
     } catch (err) {
@@ -123,7 +123,7 @@ export async function runOptIn(env: Env, userId: string): Promise<void> {
       const fresh = await getNote(env.DB, id)
       if (!fresh) continue
       if (fresh.review_ts) {
-        const info = await cardInfoFor(env, fresh.recipient_id)
+        const info = await cardInfoFor(env, fresh)
         const card = fresh.status === 'approved' ? approvedCard(fresh, info) : pendingCard(fresh, info)
         await editCard(env, fresh, card)
       }

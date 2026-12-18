@@ -390,6 +390,18 @@ export async function clearSentForRecipient(
   db: D1Database,
   recipientId: string
 ): Promise<number> {
+  await db
+    .prepare(
+      "DELETE FROM image_chunks WHERE image_id IN (SELECT i.id FROM note_images i JOIN notes n ON n.id = i.note_id WHERE n.recipient_id = ?1 AND n.status = 'sent')"
+    )
+    .bind(recipientId)
+    .run()
+  await db
+    .prepare(
+      "DELETE FROM note_images WHERE note_id IN (SELECT id FROM notes WHERE recipient_id = ?1 AND status = 'sent')"
+    )
+    .bind(recipientId)
+    .run()
   const res = await db
     .prepare("DELETE FROM notes WHERE recipient_id = ?1 AND status = 'sent'")
     .bind(recipientId)
@@ -403,6 +415,8 @@ export async function eraseAllNotes(db: D1Database): Promise<number> {
   // Count first: D1's changes count is not reliable for a plain DELETE, and
   // the admin is told how many notes went.
   const before = await db.prepare('SELECT COUNT(*) AS n FROM notes').first<{ n: number }>()
+  await db.prepare('DELETE FROM image_chunks').run()
+  await db.prepare('DELETE FROM note_images').run()
   await db.prepare('DELETE FROM announcements').run()
   await db.prepare('DELETE FROM heads_up').run()
   await db.prepare('DELETE FROM notes').run()

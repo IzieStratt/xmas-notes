@@ -14,6 +14,7 @@ import {
 import { approvedCard, pendingCard, rejectedCard } from './cards'
 import { dropFeedNote, postFeedNote } from './feed'
 import { cardInfoFor } from './flow-send'
+import { deleteImagesForNotes } from './images'
 import { escapeNames } from './escape'
 import { refreshDigest } from './digest'
 import { republishHome } from './home'
@@ -50,7 +51,7 @@ async function blockBulkSelfReview(env: Env, actorId: string, note: Note): Promi
 }
 
 async function cardText(env: Env, note: Note): Promise<string> {
-  const info = await cardInfoFor(env, note.recipient_id)
+  const info = await cardInfoFor(env, note)
   return fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName })
 }
 
@@ -116,7 +117,7 @@ export async function runApprove(env: Env, actorId: string, noteId: number): Pro
   // The note is approved whatever happens next: a card or DM that fails must
   // not cost it the feed line, the digest and the sender's home tab.
   try {
-    await editCard(env, fresh, approvedCard(fresh, await cardInfoFor(env, fresh.recipient_id)))
+    await editCard(env, fresh, approvedCard(fresh, await cardInfoFor(env, fresh)))
   } catch (err) {
     console.error('approved card failed', String(err))
   }
@@ -227,6 +228,12 @@ async function runReject(
   })
   if (!rejected) return
 
+  // Rejected content does not sit in storage: drop the images before the card
+  // is rebuilt, so the card no longer carries them either.
+  await deleteImagesForNotes(env, [noteId]).catch((err) =>
+    console.error('rejected image cleanup failed', String(err))
+  )
+
   // Sender DM, reason only, no note copy, in the right thread.
   if (note.sender_ts) {
     try {
@@ -244,7 +251,7 @@ async function runReject(
   }
 
   const fresh = await getNote(env.DB, noteId)
-  if (fresh) await editCard(env, fresh, rejectedCard(fresh, await cardInfoFor(env, fresh.recipient_id)))
+  if (fresh) await editCard(env, fresh, rejectedCard(fresh, await cardInfoFor(env, fresh)))
   await refreshDigest(env)
   await republishHome(env, note.sender_id)
 }
@@ -312,7 +319,7 @@ async function runRetract(env: Env, actorId: string, noteId: number, reason: str
   await editCard(
     env,
     fresh,
-    pendingCard(fresh, await cardInfoFor(env, fresh.recipient_id), {
+    pendingCard(fresh, await cardInfoFor(env, fresh), {
       by: `<@${actorId}>`,
       // pendingCard escapes it: escaping here too printed "&amp;amp;".
       reason,

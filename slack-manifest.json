@@ -35,7 +35,8 @@
         "groups:write",
         "pins:write",
         "users:read",
-        "canvases:write"
+        "canvases:write",
+        "files:read"
       ]
     }
   },

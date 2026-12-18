@@ -28,6 +28,7 @@ import {
 } from './notes'
 import { getPerson } from './people'
 import { buildDeliveryMessages } from './delivery'
+import { imageUrlsForNotes, pruneImages } from './images'
 import { allSettings, clearSettingsCache, getIsoSetting, setSettings } from './settings'
 import { addPin, editCanvas, openDm, postMessage } from './slack'
 import { userTzOrNull } from './users'
@@ -160,7 +161,7 @@ async function holdClosedReviews(env: Env, now: Date): Promise<void> {
     if (!note.review_ts) continue
     try {
       const fresh = await getNote(env.DB, note.id)
-      if (fresh) await editCard(env, fresh, heldCard(fresh, await cardInfoFor(env, fresh.recipient_id)))
+      if (fresh) await editCard(env, fresh, heldCard(fresh, await cardInfoFor(env, fresh)))
     } catch (err) {
       console.error('held card failed', String(err))
     }
@@ -266,8 +267,17 @@ async function deliverAll(env: Env, now: Date): Promise<void> {
       }
       if (notes.length === 0) continue
 
+      let imagesByNote: Map<number, string[]> | undefined
+      try {
+        imagesByNote = await imageUrlsForNotes(
+          env,
+          notes.map((n) => n.id)
+        )
+      } catch (err) {
+        console.error('delivery images lookup failed', String(err))
+      }
       const dmChannel = await openDm(env, recipientId)
-      for (const message of buildDeliveryMessages(notes)) {
+      for (const message of buildDeliveryMessages(notes, imagesByNote)) {
         await postMessage(env, { channel: dmChannel, text: message.text, blocks: message.blocks })
         // Marked as soon as it lands, in one write, before anything else can
         // fail: a note that was delivered is never delivered again.
@@ -321,6 +331,7 @@ async function blankOldBodies(env: Env, now: Date): Promise<void> {
     )
     .bind(cutoff)
     .run()
+  await pruneImages(env, cutoff)
 }
 
 // --- milestone announcements in the help channel every 50 notes ---

@@ -31,6 +31,7 @@ import {
 import { escapeNames } from './escape'
 import { permalink, refreshDigest } from './digest'
 import { cardInfoFor } from './flow-send'
+import { deleteImagesForNotes } from './images'
 import { editCard } from './flow-review'
 import { republishHome } from './home'
 import { M, fmt } from './messages'
@@ -474,10 +475,14 @@ async function runBan(env: Env, actorId: string, target: string, reason: string)
   }
   await setBanned(env.DB, target, actorId, reason)
 
+  await deleteImagesForNotes(env, active.map((n) => n.id)).catch((err) =>
+    console.error('banned image cleanup failed', String(err))
+  )
+
   for (const note of active) {
     const fresh = await getNote(env.DB, note.id)
     if (fresh?.review_ts) {
-      const info = await cardInfoFor(env, fresh.recipient_id)
+      const info = await cardInfoFor(env, fresh)
       await editCard(env, fresh, rejectedCard(fresh, info))
     }
   }

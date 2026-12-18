@@ -11,6 +11,7 @@ import { escapeNames } from './escape'
 import { refreshDigest } from './digest'
 import { nowFor } from './demo'
 import { cardInfoFor } from './flow-send'
+import { deleteImagesForNotes } from './images'
 import { editCard } from './flow-review'
 import { republishHome } from './home'
 import { M, fmt } from './messages'
@@ -104,8 +105,12 @@ async function runWithdraw(
   }
   // It is not going out, so the help-channel line must not stand.
   await dropFeedNote(env, fresh)
+  // Withdrawn images are removed from storage and from the card.
+  await deleteImagesForNotes(env, [noteId]).catch((err) =>
+    console.error('withdrawn image cleanup failed', String(err))
+  )
   if (fresh.review_ts) {
-    const info = await cardInfoFor(env, fresh.recipient_id)
+    const info = await cardInfoFor(env, fresh)
     await editCard(env, fresh, withdrawnCard(fresh, info))
   }
   if (wasPending) await refreshDigest(env)

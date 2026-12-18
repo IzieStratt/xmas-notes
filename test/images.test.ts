@@ -1,0 +1,182 @@
+import { describe, expect, test } from 'bun:test'
+import { MESSAGE_BLOCKS_MAX } from '../src/blocks'
+import { approvedCard, pendingCard, rejectedCard } from '../src/cards'
+import { buildDeliveryMessages } from '../src/delivery'
+import {
+  base64ToBytes,
+  bytesToBase64,
+  imageId,
+  parseImageFileIds,
+  parseImageFiles,
+  sniffImageMime,
+} from '../src/images'
+import { M } from '../src/messages'
+import type { Note } from '../src/notes'
+
+function note(overrides: Partial<Note> = {}): Note {
+  return {
+    id: 1,
+    sender_id: 'U0AEYDUCLKF',
+    recipient_id: 'U078VN0UU2K',
+    body: 'merry christmas!',
+    anonymous: 0,
+    status: 'approved',
+    reject_reason: null,
+    reject_detail: null,
+    reviewed_by: 'demo',
+    reviewed_at: '2026-12-09T20:00:00Z',
+    review_ts: '1.1',
+    review_channel: 'C1',
+    sender_ts: null,
+    send_at: '2026-12-25T00:00:00Z',
+    sent_at: null,
+    created_at: '2026-12-09T20:00:00Z',
+    feed_ts: null,
+    ...overrides,
+  } as Note
+}
+
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+describe('parseImageFiles', () => {
+  test('reads the file_input state shape Slack submits', () => {
+    const refs = parseImageFiles({
+      type: 'file_input',
+      files: [
+        {
+          id: 'F0669KB228Y',
+          name: 'santa.png',
+          size: 195423,
+          url_private_download: 'https://files.slack.com/files-pri/T1-F0669KB228Y/santa.png',
+        },
+      ],
+    })
+    expect(refs).toEqual([
+      {
+        id: 'F0669KB228Y',
+        url: 'https://files.slack.com/files-pri/T1-F0669KB228Y/santa.png',
+        size: 195423,
+      },
+    ])
+  })
+
+  test('tolerates file_ids, plain arrays, and junk', () => {
+    expect(parseImageFileIds({ file_ids: ['F123', 'not-a-file', 7] })).toEqual(['F123'])
+    expect(parseImageFileIds(['FABC', { id: 'F999' }])).toEqual(['FABC', 'F999'])
+    expect(parseImageFileIds(undefined)).toEqual([])
+    expect(parseImageFileIds({ files: 'nope' })).toEqual([])
+    expect(parseImageFileIds({ files: [{ id: 'lowercase' }] })).toEqual([])
+  })
+
+  test('keeps url_private when url_private_download is absent', () => {
+    const [ref] = parseImageFiles({
+      files: [{ id: 'F1', url_private: 'https://files.slack.com/a.png' }],
+    })
+    expect(ref).toEqual({ id: 'F1', url: 'https://files.slack.com/a.png', size: undefined })
+  })
+})
+
+describe('sniffImageMime', () => {
+  test('recognises png, jpeg, gif and webp', () => {
+    expect(sniffImageMime(png)).toBe('image/png')
+    expect(sniffImageMime(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg')
+    expect(sniffImageMime(new TextEncoder().encode('GIF89a...'))).toBe('image/gif')
+    const webp = new Uint8Array(12)
+    webp.set(new TextEncoder().encode('RIFF'), 0)
+    webp.set(new TextEncoder().encode('WEBP'), 8)
+    expect(sniffImageMime(webp)).toBe('image/webp')
+  })
+
+  test('rejects non-images, including svg and html', () => {
+    expect(sniffImageMime(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg">'))).toBeNull()
+    expect(sniffImageMime(new TextEncoder().encode('<html>hi</html>'))).toBeNull()
+    expect(sniffImageMime(new Uint8Array([]))).toBeNull()
+  })
+})
+
+describe('base64 chunk round trip', () => {
+  test('encodes and decodes sizes above the chunk boundary', () => {
+    const bytes = new Uint8Array(100_000)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 256
+    const encoded = bytesToBase64(bytes)
+    expect(base64ToBytes(encoded)).toEqual(bytes)
+    expect(bytesToBase64(png).length).toBeGreaterThan(0)
+  })
+})
+
+describe('imageId', () => {
+  test('is an unguessable 32-char hex string', () => {
+    const id = imageId()
+    expect(id).toMatch(/^[a-f0-9]{32}$/)
+    expect(imageId()).not.toBe(id)
+  })
+})
+
+describe('review cards with images', () => {
+  const url = 'https://xmas-notes.jacob-navaratne.workers.dev/img/abcdef0123456789abcdef0123456789'
+
+  test('pending and approved cards show attached images with alt text', () => {
+    const info = { n: 1, cap: 25, recipientName: 'Ada', images: [url] }
+    for (const card of [pendingCard(note(), info), approvedCard(note(), info)]) {
+      const images = card.filter((b) => b.type === 'image')
+      expect(images).toEqual([{ type: 'image', image_url: url, alt_text: M.imageAlt }])
+      // Images sit between the quoted note and the reviewer facts.
+      const quoteIndex = card.findIndex((b) => b.type === 'section' && String(b.text?.text).includes('>'))
+      const imageIndex = card.findIndex((b) => b.type === 'image')
+      expect(imageIndex).toBeGreaterThan(quoteIndex)
+    }
+  })
+
+  test('cards without images carry no image blocks', () => {
+    const info = { n: 1, cap: 25, recipientName: 'Ada', images: [] }
+    expect(pendingCard(note(), info).some((b) => b.type === 'image')).toBe(false)
+    expect(rejectedCard(note(), info).some((b) => b.type === 'image')).toBe(false)
+  })
+
+  test('rejected cards keep whatever images the note still has', () => {
+    const info = { n: 1, cap: 25, recipientName: 'Ada', images: [url] }
+    expect(rejectedCard(note(), info).some((b) => b.type === 'image')).toBe(true)
+  })
+})
+
+describe('delivery with images', () => {
+  const url = (id: number) =>
+    `https://xmas-notes.jacob-navaratne.workers.dev/img/${String(id).padStart(32, '0')}`
+
+  test('attached images are delivered with the note', () => {
+    const n = note({ id: 5, body: 'look at this' })
+    const [message] = buildDeliveryMessages([n], new Map([[5, [url(1), url(2)]]]))
+    expect(message).toBeDefined()
+    const images = message!.blocks.filter((b) => b.type === 'image')
+    expect(images.map((b) => b.image_url)).toEqual([url(1), url(2)])
+    expect(images.every((b) => b.alt_text === M.imageAlt)).toBe(true)
+    // Never names an anonymous sender, images or not.
+    const anon = buildDeliveryMessages(
+      [note({ id: 6, anonymous: 1, sender_id: 'U0ANON00000' })],
+      new Map([[6, [url(3)]]])
+    )[0]!
+    expect(JSON.stringify(anon.blocks)).not.toContain('U0ANON00000')
+    expect(anon.blocks.some((b) => b.type === 'image' && b.image_url === url(3))).toBe(true)
+  })
+
+  test('images count towards the block budget so messages never overflow', () => {
+    const notes = Array.from({ length: 30 }, (_, i) => note({ id: i + 1, body: `note ${i + 1}` }))
+    const map = new Map(notes.map((n) => [n.id, [url(100 + n.id), url(200 + n.id), url(300 + n.id)]]))
+    const messages = buildDeliveryMessages(notes, map)
+    expect(messages.length).toBeGreaterThan(1)
+    for (const message of messages) {
+      expect(message.blocks.length).toBeLessThanOrEqual(MESSAGE_BLOCKS_MAX)
+    }
+    const all = messages.map((m) => JSON.stringify(m.blocks)).join('')
+    for (const n of notes) {
+      expect(all.split(url(100 + n.id)).length - 1).toBe(1)
+      expect(all.split(url(300 + n.id)).length - 1).toBe(1)
+    }
+    expect(messages.flatMap((m) => m.noteIds)).toEqual(notes.map((n) => n.id))
+  })
+
+  test('notes without a map entry deliver as before', () => {
+    const [message] = buildDeliveryMessages([note({ id: 3 })])
+    expect(message!.blocks.some((b) => b.type === 'image')).toBe(false)
+  })
+})

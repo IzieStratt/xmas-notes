@@ -119,6 +119,9 @@ const DRAFTS = {
   recipientPlaceholder: 'Their name or @mention',
   bodyLabel: 'Your note',
   bodyPlaceholder: 'Up to 2000 characters. Formatting like *bold* and links works.',
+  imageLabel: 'Images',
+  imageHint: 'Optional. Up to 3 images, 4 MB each: jpg, png, gif or webp.',
+  imageAlt: 'Image attached to a christmas note',
   anonLabel: 'Send anonymously',
   anonHint: 'Reviewers will still see who sent it. The recipient will not.',
   writeSubmit: 'Send for review',
@@ -136,6 +139,11 @@ const DRAFTS = {
   errPairCap: "You've already sent {n} notes to {recipient} (limit {cap}).",
   errSenderCap: "You've hit your limit of {cap} notes this year.",
   errRecipientCap: "{recipient}'s postbox is full ({cap} notes).",
+  errImageCount: 'You can attach up to {max} images.',
+  errImageType: 'Images must be jpg, png, gif or webp.',
+  errImageTooBig: 'Images must be 4 MB or smaller.',
+  errImageFailed: "I couldn't load one of those images. Try attaching it again.",
+  errImageScope: "Image uploads aren't enabled yet. Ask an admin to reinstall the app.",
 
   // --- sender confirmation (stored ts, threaded) ---
   onItsWay: 'Your note to {recipient} is on its way to a reviewer.',

@@ -8,6 +8,7 @@ import { demoLog, demoState, inDemo, virtualNow } from './demo'
 import { escapeBody, escapeNames, snippet } from './escape'
 import { refreshDigest } from './digest'
 import {
+  fileInput,
   input,
   modal,
   radio,
@@ -39,6 +40,15 @@ import { canReview, isOwner, isReviewer, listReviewers } from './roles'
 import { republishHome, submissionsGate } from './home'
 import { allSettings, getNumberSetting, isOn } from './settings'
 import { inviteToChannel, openDm, openView, postMessage, updateMessage } from './slack'
+import {
+  ImageError,
+  MAX_IMAGES_PER_NOTE,
+  deleteImagesForNotes,
+  fetchSlackImage,
+  imageUrlsForNote,
+  parseImageFiles,
+  saveImageForNote,
+} from './images'
 import { isPhantomReview, sendPhantomExplainer } from './phantom'
 import { resolveRecipient, userDisplayMrkdwn } from './users'
 
@@ -48,7 +58,8 @@ const ANON_OPTION = '1'
 
 export async function writeModal(
   env: Env,
-  recipientId?: string
+  recipientId?: string,
+  withImages = true
 ): Promise<Record<string, unknown>> {
   const settings = await allSettings(env.DB)
   const demo = await demoState(env)
@@ -73,6 +84,21 @@ export async function writeModal(
       }),
     }),
   ]
+  if (withImages) {
+    blocks.push(
+      input({
+        block_id: 'block_image',
+        label: M.imageLabel,
+        hint: M.imageHint,
+        optional: true,
+        element: fileInput({
+          action_id: 'image',
+          max_files: MAX_IMAGES_PER_NOTE,
+          filetypes: ['jpg', 'jpeg', 'png', 'gif', 'webp'],
+        }),
+      })
+    )
+  }
 
   // The checkbox only exists when the admin allows anonymous notes; a switch
   // that is off should not even be on screen.
@@ -135,7 +161,17 @@ export async function openWriteModal(
   triggerId?: string,
   recipientId?: string
 ): Promise<void> {
-  await openView(env, userId, await writeModal(env, recipientId), triggerId)
+  try {
+    await openView(env, userId, await writeModal(env, recipientId), triggerId)
+  } catch (err) {
+    // Until the Slack app has the files:read scope (manifest reinstall), Slack
+    // can refuse a modal carrying a file_input. Fall back to the text-only
+    // modal so writing a note never breaks.
+    const code = (err as { slackError?: string }).slackError ?? ''
+    if (!/missing_scope|invalid_arguments|invalid_blocks|not_allowed/i.test(code)) throw err
+    console.error('write modal with images refused, falling back', code)
+    await openView(env, userId, await writeModal(env, recipientId, false), triggerId)
+  }
 }
 
 type Errors = Record<string, string>
@@ -207,6 +243,7 @@ export async function submitWrite(
   const bodyRaw = pickBody(values.block_body?.body)
   const anonRequested: boolean = (values.block_anon?.anon?.selected_options ?? []).length > 0
   const kind: string | null = values.block_kind?.kind?.selected_option?.value ?? null
+  const imageRefs = parseImageFiles(values.block_image?.image)
 
   const errors: Errors = {}
   const settings = await allSettings(env.DB)
@@ -226,6 +263,9 @@ export async function submitWrite(
 
   if (body.length === 0) errors.block_body = M.errEmpty
   else if (body.length > BODY_MAX) errors.block_body = M.errTooLong
+  if (imageRefs.length > MAX_IMAGES_PER_NOTE) {
+    errors.block_image = fmt(M.errImageCount, { max: MAX_IMAGES_PER_NOTE })
+  }
 
   // Phantom review: a rehearsal, explained in DMs. Nothing is stored, so it
   // is allowed to run even outside the event window.
@@ -302,12 +342,27 @@ export async function submitWrite(
     }
   }
 
+  // Fetch the attached images now, so a wrong type or oversized file comes
+  // back as a modal error on the image block before anything is stored.
+  let images: { mime: string; bytes: Uint8Array }[] = []
+  if (imageRefs.length > 0 && Object.keys(errors).length === 0) {
+    try {
+      images = await Promise.all(imageRefs.map((ref) => fetchSlackImage(env, ref)))
+    } catch (err) {
+      if (err instanceof ImageError) errors.block_image = err.message
+      else {
+        console.error('image fetch failed', String(err))
+        errors.block_image = M.errImageFailed
+      }
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     ctx.waitUntil(
       logDebug(
         env.DB,
         'submit write',
-        `shape=${shapeOf(values)} errs=${Object.keys(errors).join(',')} rec=${recipientInput ? 'id' : 'empty'} body=${bodyRaw.length}`
+        `shape=${shapeOf(values)} errs=${Object.keys(errors).join(',')} rec=${recipientInput ? 'id' : 'empty'} body=${bodyRaw.length} images=${imageRefs.length}`
       ).catch(() => {})
     )
     return { response_action: 'errors', errors }
@@ -321,7 +376,7 @@ export async function submitWrite(
     logDebug(
       env.DB,
       'submit write',
-      `shape=${shapeOf(values)} ok=1 rec=${recipientInput ? 'id' : 'empty'} body=${body.length}`
+      `shape=${shapeOf(values)} ok=1 rec=${recipientInput ? 'id' : 'empty'} body=${body.length} images=${imageRefs.length}`
     ).catch(() => {})
   )
 
@@ -353,6 +408,24 @@ export async function submitWrite(
     console.error('insert note failed', String(err))
     await logDebug(env.DB, 'insert note failed', String(err)).catch(() => {})
     return { response_action: 'errors', errors: { block_body: M.errDbBusy } }
+  }
+
+  // Store the images against the note. If that fails, roll the note back so
+  // the sender can retry from the still-open modal instead of losing the note.
+  if (images.length > 0) {
+    try {
+      for (const image of images) await saveImageForNote(env, noteId, image)
+    } catch (err) {
+      console.error('save images failed', String(err))
+      await logDebug(env.DB, 'save images failed', `note ${noteId} ${String(err)}`).catch(() => {})
+      await deleteImagesForNotes(env, [noteId]).catch(() => {})
+      await env.DB
+        .prepare("DELETE FROM notes WHERE id = ?1 AND status = 'pending'")
+        .bind(noteId)
+        .run()
+        .catch(() => {})
+      return { response_action: 'errors', errors: { block_image: M.errActionFailed } }
+    }
   }
 
   // Demo: no human in the loop. Approved straight away, one DM to the sender,
@@ -458,7 +531,7 @@ async function postToReview(env: Env, noteId: number): Promise<void> {
 // they could approve their own surprise. Their copy goes to the other
 // reviewers by DM; the channel keeps a redacted line that tracks the status.
 async function postReviewByDm(env: Env, note: Note): Promise<void> {
-  const info = await cardInfoFor(env, note.recipient_id)
+  const info = await cardInfoFor(env, note)
   const blocks = pendingCard(note, info)
   const text = fmt(M.reviewNoteLine, {
     n: info.n,
@@ -522,7 +595,6 @@ async function postReviewByDm(env: Env, note: Note): Promise<void> {
 // The card on its own, so a note whose first card post failed can be repaired
 // by the cron without senting its "on its way" DM twice.
 export async function postCardToReview(env: Env, note: Note): Promise<void> {
-  const recipientName = await userDisplayMrkdwn(env, note.recipient_id)
   // If the recipient can review, the card must not go in the channel. A
   // reviewer who has never opened the app has no row yet and still counts.
   const recipient = await getPerson(env.DB, note.recipient_id)
@@ -535,28 +607,27 @@ export async function postCardToReview(env: Env, note: Note): Promise<void> {
     return
   }
 
-  const n = await countRecipientTotal(env.DB, note.recipient_id)
-  const cap = await getNumberSetting(env.DB, 'cap_recipient')
-  const info = { n, cap, recipientName }
+  const info = await cardInfoFor(env, note)
   const blocks = pendingCard(note, info)
   const cardTs = await postMessage(env, {
     channel: env.REVIEW_CHANNEL_ID,
-    text: fmt(M.reviewNoteLine, { n, cap, recipient: recipientName }),
+    text: fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName }),
     blocks,
   })
   await setReviewTs(env.DB, note.id, env.REVIEW_CHANNEL_ID, cardTs)
   await refreshDigest(env)
 }
 
-// Used by the review flow to rebuild cards with fresh counts.
+// Used by the review flow to rebuild cards with fresh counts and images.
 export async function cardInfoFor(
   env: Env,
-  recipientId: string
-): Promise<{ n: number; cap: number; recipientName: string }> {
-  const n = await countRecipientTotal(env.DB, recipientId)
+  note: Note
+): Promise<{ n: number; cap: number; recipientName: string; images: string[] }> {
+  const n = await countRecipientTotal(env.DB, note.recipient_id)
   const cap = await getNumberSetting(env.DB, 'cap_recipient')
-  const recipientName = await userDisplayMrkdwn(env, recipientId)
-  return { n, cap, recipientName }
+  const recipientName = await userDisplayMrkdwn(env, note.recipient_id)
+  const images = await imageUrlsForNote(env, note.id)
+  return { n, cap, recipientName, images }
 }
 
 // Small helper kept here so the intro/nudge DMs share one shape.
