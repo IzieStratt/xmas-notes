@@ -16,6 +16,7 @@ import { permalink } from './digest'
 import { fmtUtc, withdrawDeadline } from './time'
 import { userDisplayMrkdwn, userTz } from './users'
 import { bulkTemplateUrl, isBulkAllowed } from './bulk'
+import { imageUrlsForNotes } from './images'
 import type { Env } from './config'
 
 export type HomePage = 'notes' | 'admin' | 'bulk'
@@ -261,6 +262,10 @@ export async function homeBlocks(
   if (notes.length === 0) {
     blocks.push(section(M.homeNoNotes))
   } else {
+    const imagesByNote = await imageUrlsForNotes(
+      env,
+      notes.map((n) => n.id)
+    ).catch(() => new Map<number, string[]>())
     // Names, timezones and statuses are resolved together: a sequential loop
     // here cost one Slack round trip per note, which is what made the tab
     // feel like it was thinking.
@@ -280,23 +285,33 @@ export async function homeBlocks(
           body: previewText(note.body, 80),
           status: statusLineFor(note, recipientName, late),
           canWithdraw: canWithdraw && !late,
+          hasImages: (imagesByNote.get(note.id) ?? []).length > 0,
         }
       })
     )
     for (const row of rows) {
       blocks.push(section(`*${row.name}*\n${row.body}\n_${row.status}_`))
+      const buttons: Block[] = []
       if (row.canWithdraw && allowWithdraw) {
-        blocks.push(
-          actions(
-            button({
-              action_id: 'withdraw',
-              text: M.btnWithdraw,
-              style: 'danger',
-              value: String(row.note.id),
-            })
-          )
+        buttons.push(
+          button({
+            action_id: 'withdraw',
+            text: M.btnWithdraw,
+            style: 'danger',
+            value: String(row.note.id),
+          })
         )
       }
+      if (row.hasImages) {
+        buttons.push(
+          button({
+            action_id: 'note_images',
+            text: M.viewImagesButton,
+            value: String(row.note.id),
+          })
+        )
+      }
+      if (buttons.length > 0) blocks.push(actions(...buttons))
     }
   }
 

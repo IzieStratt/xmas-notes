@@ -39,9 +39,12 @@ export async function openImagesModal(
   for (const id of ids) {
     const note = await getNote(env.DB, id)
     if (!note) continue
-    // Reviewers can open images on notes they review; a recipient can only
-    // open images on notes actually delivered to them.
-    const allowed = reviewer || (note.status === 'sent' && note.recipient_id === actorId)
+    // Reviewers can open images on notes they review, senders on their own
+    // notes, and a recipient only on notes actually delivered to them.
+    const allowed =
+      reviewer ||
+      note.sender_id === actorId ||
+      (note.status === 'sent' && note.recipient_id === actorId)
     if (!allowed) continue
     const urls = await imageUrlsForNote(env, note.id)
     if (urls.length === 0) continue
