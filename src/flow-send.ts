@@ -46,6 +46,7 @@ import {
   deleteImagesForNotes,
   fetchSlackImage,
   imageUrlsForNote,
+  imagesAvailable,
   isImageAllowed,
   parseImageFiles,
   saveImageForNote,
@@ -60,8 +61,7 @@ const ANON_OPTION = '1'
 export async function writeModal(
   env: Env,
   userId: string,
-  recipientId?: string,
-  withImages = true
+  recipientId?: string
 ): Promise<Record<string, unknown>> {
   const settings = await allSettings(env.DB)
   const demo = await demoState(env)
@@ -86,7 +86,7 @@ export async function writeModal(
       }),
     }),
   ]
-  if (withImages && isImageAllowed(settings, userId)) {
+  if (isImageAllowed(settings, userId) && (await imagesAvailable(env))) {
     blocks.push(
       input({
         block_id: 'block_image',
@@ -96,7 +96,7 @@ export async function writeModal(
         element: fileInput({
           action_id: 'image',
           max_files: MAX_IMAGES_PER_NOTE,
-          filetypes: ['jpg', 'jpeg', 'png', 'gif', 'webp'],
+          filetypes: ['jpg', 'png', 'gif', 'webp'],
         }),
       })
     )
@@ -163,17 +163,7 @@ export async function openWriteModal(
   triggerId?: string,
   recipientId?: string
 ): Promise<void> {
-  try {
-    await openView(env, userId, await writeModal(env, userId, recipientId), triggerId)
-  } catch (err) {
-    // Until the Slack app has the files:read scope (manifest reinstall), Slack
-    // can refuse a modal carrying a file_input. Fall back to the text-only
-    // modal so writing a note never breaks.
-    const code = (err as { slackError?: string }).slackError ?? ''
-    if (!/missing_scope|invalid_arguments|invalid_blocks|not_allowed/i.test(code)) throw err
-    console.error('write modal with images refused, falling back', code)
-    await openView(env, userId, await writeModal(env, userId, recipientId, false), triggerId)
-  }
+  await openView(env, userId, await writeModal(env, userId, recipientId), triggerId)
 }
 
 type Errors = Record<string, string>

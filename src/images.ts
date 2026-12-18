@@ -15,6 +15,29 @@ const CHUNK_BYTES = 36 * 1024
 
 export class ImageError extends Error {}
 
+// Slack refuses views.open (invalid_arguments) when a modal carries a
+// file_input but the installed app lacks files:read. Ask Slack first, cached,
+// so a missing scope can never stop someone opening the compose modal.
+let scopeCache: { at: number; ok: boolean } | null = null
+const SCOPE_TTL_MS = 60_000
+
+export async function imagesAvailable(env: Env): Promise<boolean> {
+  if (scopeCache && Date.now() - scopeCache.at < SCOPE_TTL_MS) return scopeCache.ok
+  let ok = false
+  try {
+    await apiGet(env, 'files.list', { count: 1 })
+    ok = true
+  } catch (err) {
+    // Only a successful probe enables the picker: any error means no images.
+    ok = false
+    if ((err as { slackError?: string }).slackError !== 'missing_scope') {
+      console.error('files scope check failed', String(err))
+    }
+  }
+  scopeCache = { at: Date.now(), ok }
+  return ok
+}
+
 // Image attachments are in BETA like bulk settings: everyone, admins
 // included, has to be on the image_access list to attach one.
 export function isImageAllowed(settings: Record<string, string>, userId: string): boolean {
