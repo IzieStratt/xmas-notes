@@ -120,7 +120,8 @@ const DRAFTS = {
   bodyLabel: 'Your note',
   bodyPlaceholder: 'Up to 2000 characters. Formatting like *bold* and links works.',
   imageLabel: 'Images (BETA)',
-  imageHint: 'Optional BETA. Up to 3 images, 4 MB each: jpg, png, gif or webp.',
+  imageHint:
+    'Optional BETA. Up to 3 images, 4 MB each (jpg, png, gif or webp). Warning: these files are auto uploaded to the Hack Club CDN and get a public link.',
   imageAlt: 'Image attached to a christmas note',
   anonLabel: 'Send anonymously',
   anonHint: 'Reviewers will still see who sent it. The recipient will not.',
@@ -146,6 +147,7 @@ const DRAFTS = {
   errImageScope: "Image uploads aren't enabled yet. Ask an admin to reinstall the app.",
   errImageNotAllowed:
     "Image attachments are in beta and you're not on the list yet. Ask in the help channel.",
+  errImageUpload: "I couldn't upload that image to the Hack Club CDN. Try again in a moment.",
 
   // --- sender confirmation (stored ts, threaded) ---
   onItsWay: 'Your note to {recipient} is on its way to a reviewer.',

@@ -3,13 +3,14 @@ import { MESSAGE_BLOCKS_MAX } from '../src/blocks'
 import { approvedCard, pendingCard, rejectedCard } from '../src/cards'
 import { buildDeliveryMessages } from '../src/delivery'
 import {
-  base64ToBytes,
-  bytesToBase64,
+  ImageError,
+  extensionForMime,
   imageId,
   isImageAllowed,
   parseImageFileIds,
   parseImageFiles,
   sniffImageMime,
+  uploadToCdn,
 } from '../src/images'
 import { M } from '../src/messages'
 import type { Note } from '../src/notes'
@@ -95,13 +96,66 @@ describe('sniffImageMime', () => {
   })
 })
 
-describe('base64 chunk round trip', () => {
-  test('encodes and decodes sizes above the chunk boundary', () => {
-    const bytes = new Uint8Array(100_000)
-    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 256
-    const encoded = bytesToBase64(bytes)
-    expect(base64ToBytes(encoded)).toEqual(bytes)
-    expect(bytesToBase64(png).length).toBeGreaterThan(0)
+describe('Hack Club CDN upload', () => {
+  test('picks a file extension for each allowed image type', () => {
+    expect(extensionForMime('image/png')).toBe('png')
+    expect(extensionForMime('image/jpeg')).toBe('jpg')
+    expect(extensionForMime('image/gif')).toBe('gif')
+    expect(extensionForMime('image/webp')).toBe('webp')
+    expect(extensionForMime('image/svg+xml')).toBe('bin')
+  })
+
+  test('uploads multipart form data with the bearer key and returns the cdn url', async () => {
+    const original = globalThis.fetch
+    let called: { input: string; init: any } | null = null
+    globalThis.fetch = (async (input: any, init: any) => {
+      called = { input: String(input), init }
+      return new Response(
+        JSON.stringify({
+          id: '01927c1a-8f4e-7b3a-9c2d-5e6f7a8b9c01',
+          filename: 'xmas-note-abc.png',
+          size: 8,
+          content_type: 'image/png',
+          url: 'https://cdn.hackclub.com/01927c1a-8f4e-7b3a-9c2d-5e6f7a8b9c01/xmas-note-abc.png',
+          created_at: '2026-01-29T12:00:00Z',
+        }),
+        { status: 201 }
+      )
+    }) as any
+    try {
+      const up = await uploadToCdn(
+        { HACKCLUB_CDN_KEY: 'sk_cdn_test' } as any,
+        { mime: 'image/png', bytes: png }
+      )
+      expect(up.id).toBe('01927c1a-8f4e-7b3a-9c2d-5e6f7a8b9c01')
+      expect(up.url).toMatch(/^https:\/\/cdn\.hackclub\.com\//)
+      expect(up.size).toBe(8)
+      expect(called!.input).toBe('https://cdn.hackclub.com/api/v4/upload')
+      expect(called!.init.method).toBe('POST')
+      expect(called!.init.headers.authorization).toBe('Bearer sk_cdn_test')
+      expect(called!.init.body instanceof FormData).toBe(true)
+      const file = called!.init.body.get('file') as File
+      expect(file).toBeTruthy()
+      expect(file.name).toMatch(/^xmas-note-[a-f0-9]+\.png$/)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
+  test('fails cleanly when the CDN key is missing or the CDN rejects the upload', async () => {
+    await expect(
+      uploadToCdn({} as any, { mime: 'image/png', bytes: png })
+    ).rejects.toBeInstanceOf(ImageError)
+    const original = globalThis.fetch
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'quota_exceeded' }), { status: 402 })) as any
+    try {
+      await expect(
+        uploadToCdn({ HACKCLUB_CDN_KEY: 'sk_cdn_test' } as any, { mime: 'image/png', bytes: png })
+      ).rejects.toBeInstanceOf(ImageError)
+    } finally {
+      globalThis.fetch = original
+    }
   })
 })
 

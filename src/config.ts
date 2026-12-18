@@ -2,6 +2,8 @@ export interface Env {
   DB: D1Database
   SLACK_BOT_TOKEN: string
   SLACK_SIGNING_SECRET: string
+  // Hack Club CDN API key (sk_cdn_... from https://cdn.hackclub.com/api_keys).
+  HACKCLUB_CDN_KEY: string
   OWNER_ID: string
   REVIEW_CHANNEL_ID: string
   HELP_CHANNEL_ID: string

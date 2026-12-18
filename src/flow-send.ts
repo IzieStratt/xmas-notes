@@ -418,7 +418,10 @@ export async function submitWrite(
         .bind(noteId)
         .run()
         .catch(() => {})
-      return { response_action: 'errors', errors: { block_image: M.errActionFailed } }
+      return {
+        response_action: 'errors',
+        errors: { block_image: err instanceof ImageError ? err.message : M.errActionFailed },
+      }
     }
   }
 

@@ -1,17 +1,20 @@
-// Images attached to notes. Stored as base64 chunks in D1 (this account has no
-// R2), keyed by an unguessable id, and served by the Worker at /img/<id>. The
-// id is the capability: nothing else links to an image until a reviewer card
-// or the christmas delivery includes it.
+// Images attached to notes. Uploaded to the Hack Club CDN (cdn.hackclub.com)
+// with the bot's API key; the CDN's public URL is stored against the note.
+// Every CDN link is unauthenticated, so the compose modal warns senders before
+// they attach anything, and rejected/withdrawn images are deleted from the CDN
+// along with the note. Filenames are generic so an anonymous sender's own file
+// name never ends up in a public link.
 
 import type { Env } from './config'
 import { M } from './messages'
-import { allSettings, parseAllowList } from './settings'
+import { parseAllowList } from './settings'
 import { apiGet } from './slack'
 
 export const MAX_IMAGES_PER_NOTE = 3
 export const MAX_IMAGE_BYTES = 4_000_000
-// 36 KB of raw bytes -> 48 KB of base64, comfortably inside a D1 row.
-const CHUNK_BYTES = 36 * 1024
+const CDN_BASE = 'https://cdn.hackclub.com'
+const CDN_UPLOAD_URL = `${CDN_BASE}/api/v4/upload`
+const CDN_BATCH_DELETE_URL = `${CDN_BASE}/api/v4/uploads/batch`
 
 export class ImageError extends Error {}
 
@@ -47,6 +50,21 @@ export function isImageAllowed(settings: Record<string, string>, userId: string)
 export function imageId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export function extensionForMime(mime: string): string {
+  switch (mime) {
+    case 'image/png':
+      return 'png'
+    case 'image/jpeg':
+      return 'jpg'
+    case 'image/gif':
+      return 'gif'
+    case 'image/webp':
+      return 'webp'
+    default:
+      return 'bin'
+  }
 }
 
 export interface ImageFileRef {
@@ -107,22 +125,6 @@ export function sniffImageMime(bytes: Uint8Array): string | null {
   return null
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = ''
-  const step = 0x8000
-  for (let i = 0; i < bytes.length; i += step) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + step))
-  }
-  return btoa(bin)
-}
-
-export function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
-}
-
 // Fetch a Slack-uploaded file and validate it as an image. Throws ImageError
 // with copy the modal can show.
 export async function fetchSlackImage(
@@ -167,66 +169,105 @@ export async function fetchSlackImage(
   return { mime, bytes }
 }
 
+// Upload one validated image to the Hack Club CDN. The API key comes from
+// https://cdn.hackclub.com/api_keys and lives in the Worker secret
+// HACKCLUB_CDN_KEY; there is no anonymous upload endpoint.
+export async function uploadToCdn(
+  env: Env,
+  image: { mime: string; bytes: Uint8Array }
+): Promise<{ id: string; url: string; size: number; mime: string }> {
+  const key = env.HACKCLUB_CDN_KEY
+  if (!key) throw new ImageError(M.errImageUpload)
+  const filename = `xmas-note-${imageId().slice(0, 12)}.${extensionForMime(image.mime)}`
+  const form = new FormData()
+  form.append('file', new Blob([image.bytes] as any, { type: image.mime }), filename)
+  let res: Response
+  try {
+    res = await fetch(CDN_UPLOAD_URL, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}` },
+      body: form,
+    })
+  } catch {
+    throw new ImageError(M.errImageUpload)
+  }
+  if (!res.ok) {
+    console.error('cdn upload failed', res.status)
+    throw new ImageError(M.errImageUpload)
+  }
+  let data: { id?: string; url?: string; size?: number; content_type?: string }
+  try {
+    data = (await res.json()) as typeof data
+  } catch {
+    throw new ImageError(M.errImageUpload)
+  }
+  if (!data.id || !data.url || !data.url.startsWith(`${CDN_BASE}/`)) {
+    throw new ImageError(M.errImageUpload)
+  }
+  return {
+    id: data.id,
+    url: data.url,
+    size: typeof data.size === 'number' ? data.size : image.bytes.length,
+    mime: data.content_type || image.mime,
+  }
+}
+
 export async function saveImageForNote(
   env: Env,
   noteId: number,
   image: { mime: string; bytes: Uint8Array }
 ): Promise<string> {
-  const id = imageId()
-  await env.DB
-    .prepare('INSERT INTO note_images (id, note_id, mime, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5)')
-    .bind(id, noteId, image.mime, image.bytes.length, new Date().toISOString())
-    .run()
-  let idx = 0
-  for (let offset = 0; offset < image.bytes.length; offset += CHUNK_BYTES) {
-    const chunk = image.bytes.subarray(offset, offset + CHUNK_BYTES)
+  const uploaded = await uploadToCdn(env, image)
+  try {
     await env.DB
-      .prepare('INSERT INTO image_chunks (image_id, idx, data) VALUES (?1, ?2, ?3)')
-      .bind(id, idx, bytesToBase64(chunk))
+      .prepare(
+        'INSERT INTO note_images (id, note_id, mime, size, created_at, url) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+      )
+      .bind(
+        uploaded.id,
+        noteId,
+        uploaded.mime,
+        uploaded.size,
+        new Date().toISOString(),
+        uploaded.url
+      )
       .run()
-    idx += 1
+  } catch (err) {
+    // Don't leave a public CDN upload behind when the row could not be saved.
+    await deleteCdnUploads(env, [uploaded.id])
+    throw err
   }
-  return id
+  return uploaded.id
 }
 
-export async function getImage(
-  env: Env,
-  id: string
-): Promise<{ mime: string; bytes: Uint8Array } | null> {
-  const meta = await env.DB
-    .prepare('SELECT mime FROM note_images WHERE id = ?1')
-    .bind(id)
-    .first<{ mime: string }>()
-  if (!meta) return null
-  const rows = await env.DB
-    .prepare('SELECT data FROM image_chunks WHERE image_id = ?1 ORDER BY idx')
-    .bind(id)
-    .all<{ data: string }>()
-  const parts = (rows.results ?? []).map((r) => base64ToBytes(r.data))
-  const total = parts.reduce((n, p) => n + p.length, 0)
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const part of parts) {
-    bytes.set(part, offset)
-    offset += part.length
+async function deleteCdnUploads(env: Env, ids: string[]): Promise<void> {
+  const key = env.HACKCLUB_CDN_KEY
+  if (!key || ids.length === 0) return
+  try {
+    const res = await fetch(CDN_BATCH_DELETE_URL, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    })
+    if (!res.ok) console.error('cdn delete failed', res.status)
+  } catch (err) {
+    console.error('cdn delete failed', String(err))
   }
-  return { mime: meta.mime, bytes }
 }
 
-export async function publicBase(env: Env): Promise<string> {
-  const s = await allSettings(env.DB)
-  return (s.public_url || 'https://xmas-notes.jacob-navaratne.workers.dev').replace(/\/+$/, '')
+export async function getImageUrl(env: Env, id: string): Promise<string | null> {
+  const row = await env.DB.prepare('SELECT url FROM note_images WHERE id = ?1')
+    .bind(id)
+    .first<{ url: string }>()
+  return row?.url || null
 }
 
 export async function imageUrlsForNote(env: Env, noteId: number): Promise<string[]> {
   const rows = await env.DB
-    .prepare('SELECT id FROM note_images WHERE note_id = ?1 ORDER BY rowid')
+    .prepare("SELECT url FROM note_images WHERE note_id = ?1 AND url <> '' ORDER BY rowid")
     .bind(noteId)
-    .all<{ id: string }>()
-  const ids = rows.results ?? []
-  if (ids.length === 0) return []
-  const base = await publicBase(env)
-  return ids.map((r) => `${base}/img/${r.id}`)
+    .all<{ url: string }>()
+  return (rows.results ?? []).map((r) => r.url)
 }
 
 export async function imageUrlsForNotes(
@@ -234,14 +275,8 @@ export async function imageUrlsForNotes(
   noteIds: number[]
 ): Promise<Map<number, string[]>> {
   const out = new Map<number, string[]>()
-  if (noteIds.length === 0) return out
-  const base = await publicBase(env)
   for (const id of noteIds) {
-    const rows = await env.DB
-      .prepare('SELECT id FROM note_images WHERE note_id = ?1 ORDER BY rowid')
-      .bind(id)
-      .all<{ id: string }>()
-    const list = (rows.results ?? []).map((r) => `${base}/img/${r.id}`)
+    const list = await imageUrlsForNote(env, id)
     if (list.length > 0) out.set(id, list)
   }
   return out
@@ -249,22 +284,50 @@ export async function imageUrlsForNotes(
 
 export async function deleteImagesForNotes(env: Env, noteIds: number[]): Promise<void> {
   if (noteIds.length === 0) return
-  for (const id of noteIds) {
-    await env.DB
-      .prepare(
-        'DELETE FROM image_chunks WHERE image_id IN (SELECT id FROM note_images WHERE note_id = ?1)'
-      )
-      .bind(id)
-      .run()
-    await env.DB.prepare('DELETE FROM note_images WHERE note_id = ?1').bind(id).run()
+  for (const noteId of noteIds) {
+    const rows = await env.DB
+      .prepare('SELECT id FROM note_images WHERE note_id = ?1')
+      .bind(noteId)
+      .all<{ id: string }>()
+    const ids = (rows.results ?? []).map((r) => r.id)
+    if (ids.length > 0) await deleteCdnUploads(env, ids)
+    await env.DB.prepare('DELETE FROM note_images WHERE note_id = ?1').bind(noteId).run()
   }
 }
 
-// Images for notes that are finished or older than the retention cutoff go.
+export async function deleteAllImages(env: Env): Promise<void> {
+  const rows = await env.DB.prepare('SELECT id FROM note_images').all<{ id: string }>()
+  await deleteCdnUploads(
+    env,
+    (rows.results ?? []).map((r) => r.id)
+  )
+}
+
+export async function deleteImagesForSentRecipient(
+  env: Env,
+  recipientId: string
+): Promise<void> {
+  const rows = await env.DB
+    .prepare(
+      "SELECT i.id FROM note_images i JOIN notes n ON n.id = i.note_id WHERE n.recipient_id = ?1 AND n.status = 'sent'"
+    )
+    .bind(recipientId)
+    .all<{ id: string }>()
+  await deleteCdnUploads(
+    env,
+    (rows.results ?? []).map((r) => r.id)
+  )
+}
+
+// Images for notes that are finished or older than the retention cutoff go,
+// from the CDN as well as from the table.
 export async function pruneImages(env: Env, cutoffIso: string): Promise<void> {
   const where = `SELECT i.id FROM note_images i JOIN notes n ON n.id = i.note_id
     WHERE (n.status = 'sent' AND n.sent_at IS NOT NULL AND n.sent_at <= ?1)
        OR (n.status IN ('rejected', 'withdrawn', 'cancelled', 'held') AND n.created_at <= ?1)`
-  await env.DB.prepare(`DELETE FROM image_chunks WHERE image_id IN (${where})`).bind(cutoffIso).run()
+  const rows = await env.DB.prepare(where).bind(cutoffIso).all<{ id: string }>()
+  const ids = (rows.results ?? []).map((r) => r.id)
+  if (ids.length === 0) return
+  await deleteCdnUploads(env, ids)
   await env.DB.prepare(`DELETE FROM note_images WHERE id IN (${where})`).bind(cutoffIso).run()
 }

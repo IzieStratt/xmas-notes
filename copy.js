@@ -87,7 +87,7 @@ export default {
   bodyLabel: "your note",
   bodyPlaceholder: "up to 2000 characters. Formatting like *bold* and links works.",
   imageLabel: "images (BETA)",
-  imageHint: "optional beta - up to 3 images, 4 MB each: jpg, png, gif or webp",
+  imageHint: "optional beta - up to 3 images, 4 MB each (jpg, png, gif or webp). WARNING: these files are auto uploaded to the hack club cdn (cdn.hackclub.com) and get a public link - anyone with the link can see them",
   imageAlt: "image attached to a christmas note",
   anonLabel: "send anon",
   anonHint: "quick fyi - if you anon, reviewers will still know who you are - but the recipient won't :)",
@@ -111,6 +111,7 @@ export default {
   errImageFailed: "couldn't load one of those images - try attaching it again",
   errImageScope: "image uploads aren't switched on yet - an admin needs to reinstall the app",
   errImageNotAllowed: "image attachments are in beta and you're not on the list yet - ask in the help channel",
+  errImageUpload: "couldn't upload that image to the hack club cdn - try again in a moment",
   // --- sender confirmation (stored ts, threaded) ---
   onItsWay: "Your note to {recipient} is on its way to a reviewer.",
   senderApproved: ":yay: your note to {recipient} was approved so it will arrive at their local midnight on christmas day. you can withdraw it in settings :)",

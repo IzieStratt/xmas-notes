@@ -31,7 +31,7 @@ import {
 import { escapeNames } from './escape'
 import { permalink, refreshDigest } from './digest'
 import { cardInfoFor } from './flow-send'
-import { deleteImagesForNotes } from './images'
+import { deleteAllImages, deleteImagesForNotes, deleteImagesForSentRecipient } from './images'
 import { editCard } from './flow-review'
 import { republishHome } from './home'
 import { M, fmt } from './messages'
@@ -557,6 +557,7 @@ export async function submitEraseAll(
     return { response_action: 'errors', errors: { block_erase: M.eraseErrChecks } }
   }
 
+  await deleteAllImages(env).catch((err) => console.error('erase images failed', String(err)))
   const removed = await eraseAllNotes(env.DB)
   await writeAudit(env.DB, actorId, 'notes.erase_all', '', String(removed))
   ctx.waitUntil(
@@ -702,6 +703,9 @@ export async function submitMailboxClear(
   if (!(await guardAdmin(env, actorId))) return {}
   const recipientId = String(payload.view.private_metadata ?? '')
   if (!recipientId) return {}
+  await deleteImagesForSentRecipient(env, recipientId).catch((err) =>
+    console.error('mailbox image cleanup failed', String(err))
+  )
   const removed = await clearSentForRecipient(env.DB, recipientId)
   await writeAudit(env.DB, actorId, 'mailbox.clear', recipientId, String(removed))
   ctx.waitUntil(republishHome(env, recipientId).catch(() => {}))

@@ -9,7 +9,7 @@ import type { Env } from './config'
 import { runCron } from './cron'
 import { handleEvent } from './events'
 import { handleInteractivity } from './interactivity'
-import { getImage } from './images'
+import { getImageUrl } from './images'
 import { M } from './messages'
 import { verifySlackSignature } from './verify'
 
@@ -84,26 +84,21 @@ export default {
       )
     }
 
-    // Attached images. The unguessable id is the capability: nothing links to
-    // one until a review card or the delivery includes it.
+    // Attached images live on the Hack Club CDN now. Old /img/<id> links
+    // (there are none in the wild) just redirect to the stored CDN url.
     if (request.method === 'GET' && url.pathname.startsWith('/img/')) {
       const id = url.pathname.slice('/img/'.length)
-      if (!/^[a-f0-9]{24,64}$/.test(id)) return new Response('not found', { status: 404 })
-      let image: { mime: string; bytes: Uint8Array } | null
+      if (!/^[a-f0-9-]{24,64}$/.test(id)) return new Response('not found', { status: 404 })
+      let target: string | null
       try {
-        image = await getImage(env, id)
+        target = await getImageUrl(env, id)
       } catch {
         return new Response('database unavailable', { status: 503 })
       }
-      if (!image) return new Response('not found', { status: 404 })
-      return new Response(image.bytes as unknown as BodyInit, {
-        headers: {
-          'content-type': image.mime,
-          'content-length': String(image.bytes.length),
-          'x-content-type-options': 'nosniff',
-          'content-security-policy': "default-src 'none'",
-          'cache-control': 'public, max-age=31536000, immutable',
-        },
+      if (!target) return new Response('not found', { status: 404 })
+      return new Response(null, {
+        status: 302,
+        headers: { location: target, 'cache-control': 'no-store' },
       })
     }
 
