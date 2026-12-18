@@ -48,6 +48,7 @@ import {
   submitBulkUpload,
 } from './bulk'
 import { allSettings } from './settings'
+import { openImagesModal } from './flow-images'
 import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
 import { ensurePerson, setHomeTab } from './people'
@@ -154,6 +155,8 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
     }
     case 'note_thanks':
       return runThanks(env, actor, String(action.value ?? ''))
+    case 'note_images':
+      return openImagesModal(env, actor, String(action.value ?? ''), trigger)
     case 'admin_stats_canvas':
       return runStatsCanvas(env, actor)
     case 'review_approve':

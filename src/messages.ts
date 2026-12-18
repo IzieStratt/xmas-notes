@@ -123,6 +123,8 @@ const DRAFTS = {
   imageHint:
     'Optional, up to 3 images, 4 MB each (jpg, png, gif or webp). Warning: these files are auto uploaded to the Hack Club CDN and get a public link.',
   imageAlt: 'Image attached to a christmas note',
+  viewImagesButton: 'View images',
+  viewImagesTitle: 'Attached images',
   anonLabel: 'Send anonymously',
   anonHint: 'Reviewers will still see who sent it. The recipient will not.',
   writeSubmit: 'Send for review',

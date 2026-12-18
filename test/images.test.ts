@@ -169,68 +169,82 @@ describe('imageId', () => {
 describe('review cards with images', () => {
   const url = 'https://xmas-notes.jacob-navaratne.workers.dev/img/abcdef0123456789abcdef0123456789'
 
-  test('pending and approved cards show attached images with alt text', () => {
+  test('pending and approved cards offer View images instead of inline images', () => {
     const info = { n: 1, cap: 25, recipientName: 'Ada', images: [url] }
     for (const card of [pendingCard(note(), info), approvedCard(note(), info)]) {
-      const images = card.filter((b) => b.type === 'image')
-      expect(images).toEqual([{ type: 'image', image_url: url, alt_text: M.imageAlt }])
-      // Images sit between the quoted note and the reviewer facts.
-      const quoteIndex = card.findIndex((b) => b.type === 'section' && String(b.text?.text).includes('>'))
-      const imageIndex = card.findIndex((b) => b.type === 'image')
-      expect(imageIndex).toBeGreaterThan(quoteIndex)
+      expect(card.some((b) => b.type === 'image')).toBe(false)
+      const buttons = card.flatMap((b) => (b.type === 'actions' ? b.elements : []))
+      const view = buttons.find((b: any) => b.action_id === 'note_images')
+      expect(view?.text.text).toBe(M.viewImagesButton)
+      expect(view?.value).toBe('1')
     }
   })
 
-  test('cards without images carry no image blocks', () => {
+  test('cards without images carry no View images button', () => {
     const info = { n: 1, cap: 25, recipientName: 'Ada', images: [] }
-    expect(pendingCard(note(), info).some((b) => b.type === 'image')).toBe(false)
-    expect(rejectedCard(note(), info).some((b) => b.type === 'image')).toBe(false)
+    const hasButton = (card: any[]) =>
+      card.some((b) => b.type === 'actions' && b.elements.some((e: any) => e.action_id === 'note_images'))
+    expect(hasButton(pendingCard(note(), info))).toBe(false)
+    expect(hasButton(rejectedCard(note(), info))).toBe(false)
   })
 
-  test('rejected cards keep whatever images the note still has', () => {
+  test('verdict cards get the View images button when images remain', () => {
     const info = { n: 1, cap: 25, recipientName: 'Ada', images: [url] }
-    expect(rejectedCard(note(), info).some((b) => b.type === 'image')).toBe(true)
+    const card = rejectedCard(note(), info)
+    expect(card.some((b) => b.type === 'image')).toBe(false)
+    expect(card.find((b) => b.type === 'actions')?.elements?.[0]?.action_id).toBe('note_images')
   })
 })
 
 describe('delivery with images', () => {
   const url = (id: number) =>
-    `https://xmas-notes.jacob-navaratne.workers.dev/img/${String(id).padStart(32, '0')}`
+    `https://cdn.hackclub.com/0195${String(id).padStart(8, '0')}/xmas-note-${id}.png`
 
-  test('attached images are delivered with the note', () => {
+  const viewButton = (message: any) =>
+    message.blocks
+      .flatMap((b: any) => (b.type === 'actions' ? b.elements : []))
+      .find((e: any) => e.action_id === 'note_images')
+
+  test('attached images get a View images button instead of inline images', () => {
     const n = note({ id: 5, body: 'look at this' })
     const [message] = buildDeliveryMessages([n], new Map([[5, [url(1), url(2)]]]))
     expect(message).toBeDefined()
-    const images = message!.blocks.filter((b) => b.type === 'image')
-    expect(images.map((b) => b.image_url)).toEqual([url(1), url(2)])
-    expect(images.every((b) => b.alt_text === M.imageAlt)).toBe(true)
+    expect(message!.blocks.some((b) => b.type === 'image')).toBe(false)
+    expect(JSON.stringify(message!.blocks)).not.toContain('cdn.hackclub.com')
+    const view = viewButton(message)
+    expect(view?.text.text).toBe(M.viewImagesButton)
+    expect(view?.value).toBe('5')
     // Never names an anonymous sender, images or not.
     const anon = buildDeliveryMessages(
       [note({ id: 6, anonymous: 1, sender_id: 'U0ANON00000' })],
       new Map([[6, [url(3)]]])
     )[0]!
     expect(JSON.stringify(anon.blocks)).not.toContain('U0ANON00000')
-    expect(anon.blocks.some((b) => b.type === 'image' && b.image_url === url(3))).toBe(true)
+    expect(viewButton(anon)?.value).toBe('6')
   })
 
-  test('images count towards the block budget so messages never overflow', () => {
+  test('the View images button only names the notes with images in that message', () => {
     const notes = Array.from({ length: 30 }, (_, i) => note({ id: i + 1, body: `note ${i + 1}` }))
-    const map = new Map(notes.map((n) => [n.id, [url(100 + n.id), url(200 + n.id), url(300 + n.id)]]))
+    const map = new Map(
+      notes
+        .filter((n) => n.id % 3 === 0)
+        .map((n) => [n.id, [url(100 + n.id), url(200 + n.id)]])
+    )
     const messages = buildDeliveryMessages(notes, map)
     expect(messages.length).toBeGreaterThan(1)
     for (const message of messages) {
       expect(message.blocks.length).toBeLessThanOrEqual(MESSAGE_BLOCKS_MAX)
-    }
-    const all = messages.map((m) => JSON.stringify(m.blocks)).join('')
-    for (const n of notes) {
-      expect(all.split(url(100 + n.id)).length - 1).toBe(1)
-      expect(all.split(url(300 + n.id)).length - 1).toBe(1)
+      const withImages = message.noteIds.filter((id) => map.has(id))
+      const view = viewButton(message)
+      if (withImages.length === 0) expect(view).toBeUndefined()
+      else expect(view.value).toBe(withImages.join(','))
     }
     expect(messages.flatMap((m) => m.noteIds)).toEqual(notes.map((n) => n.id))
   })
 
-  test('notes without a map entry deliver as before', () => {
+  test('notes without images have no View images button', () => {
     const [message] = buildDeliveryMessages([note({ id: 3 })])
     expect(message!.blocks.some((b) => b.type === 'image')).toBe(false)
+    expect(viewButton(message)).toBeUndefined()
   })
 })

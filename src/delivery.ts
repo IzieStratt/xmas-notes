@@ -9,7 +9,6 @@ import {
   button,
   context,
   divider,
-  imageBlock,
   section,
   type Block,
 } from './blocks'
@@ -37,13 +36,8 @@ function fromLine(note: Note): Block {
   return context(emoji ? `${emoji} ${who}` : who)
 }
 
-function noteBlocks(note: Note, images: string[]): Block[] {
-  return [
-    divider(),
-    ...quotedSections(note.body),
-    ...images.map((url) => imageBlock(url, M.imageAlt)),
-    fromLine(note),
-  ]
+function noteBlocks(note: Note): Block[] {
+  return [divider(), ...quotedSections(note.body), fromLine(note)]
 }
 
 // Builds the DMs for one recipient. Deterministic and pure, so the tests can
@@ -61,9 +55,8 @@ export function buildDeliveryMessages(
   let used = 0
   let chars = 0
   for (const note of notes) {
-    const size = noteBlocks(note, imagesFor(note)).length
-    const noteChars =
-      note.body.length + imagesFor(note).reduce((n, url) => n + url.length, 0)
+    const size = noteBlocks(note).length
+    const noteChars = note.body.length
     const full = RESERVE + used + size > MESSAGE_BLOCKS_MAX
     const heavy = chars > 0 && chars + noteChars > MESSAGE_CHARS_MAX
     if (current.length > 0 && (full || heavy)) {
@@ -85,17 +78,27 @@ export function buildDeliveryMessages(
     const head = first
       ? section(total === 1 ? M.deliveryOne : fmt(M.deliveryMany, { n: total }))
       : section(M.deliveryContinued)
-    const blocks: Block[] = [head, ...group.flatMap((n) => noteBlocks(n, imagesFor(n)))]
-    // One anonymous thank-you per message, covering every note it carried.
-    blocks.push(
-      actions(
+    const blocks: Block[] = [head, ...group.flatMap((n) => noteBlocks(n))]
+    // One anonymous thank-you per message, covering every note it carried,
+    // plus one "View images" button when any note in it has attachments.
+    const withImages = group.filter((n) => imagesFor(n).length > 0)
+    const buttons = [
+      button({
+        action_id: 'note_thanks',
+        text: M.thanksButton,
+        value: group.map((n) => n.id).join(','),
+      }),
+    ]
+    if (withImages.length > 0) {
+      buttons.push(
         button({
-          action_id: 'note_thanks',
-          text: M.thanksButton,
-          value: group.map((n) => n.id).join(','),
+          action_id: 'note_images',
+          text: M.viewImagesButton,
+          value: withImages.map((n) => n.id).join(','),
         })
       )
-    )
+    }
+    blocks.push(actions(...buttons))
     if (last) {
       blocks.push(context(M.deliveryClosing))
       blocks.push(context(M.creditLine))

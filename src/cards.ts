@@ -2,7 +2,7 @@
 // to send what to whom, the note itself in a quote box, and exactly two
 // buttons. Nothing else to read, nothing else to click.
 
-import { actions, button, context, imageBlock, section, type Block } from './blocks'
+import { actions, button, context, section, type Block } from './blocks'
 import { escapeNames } from './escape'
 import { kindEmoji } from './kinds'
 import { M, fmt } from './messages'
@@ -16,10 +16,15 @@ export interface CardInfo {
   images: string[] // /img/<id> urls attached to the note
 }
 
-// Attached images sit between the note and the reviewer facts, so a reviewer
-// sees everything the recipient would get before clicking approve.
-function imageBlocks(info: CardInfo): Block[] {
-  return (info.images ?? []).map((url) => imageBlock(url, M.imageAlt))
+// Notes with images get one simple button that opens a pop-up with them,
+// instead of scattering full-size images through the channel.
+function viewImagesButton(note: Note, info: CardInfo): Block | null {
+  if ((info.images ?? []).length === 0) return null
+  return button({
+    action_id: 'note_images',
+    text: M.viewImagesButton,
+    value: String(note.id),
+  })
 }
 
 // Both ends are ids: the copy wraps each one in <@…>, so a display name here
@@ -36,7 +41,8 @@ function capLine(note: Note, info: CardInfo): Block {
   return context(fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName }))
 }
 
-function reviewButtons(note: Note): Block {
+function reviewButtons(note: Note, info: CardInfo): Block {
+  const images = viewImagesButton(note, info)
   return actions(
     button({
       action_id: 'review_approve',
@@ -49,7 +55,8 @@ function reviewButtons(note: Note): Block {
       text: M.btnReject,
       style: 'danger',
       value: String(note.id),
-    })
+    }),
+    ...(images ? [images] : [])
   )
 }
 
@@ -61,9 +68,8 @@ export function pendingCard(
   const blocks = [
     requestLine(note),
     ...quotedSections(note.body),
-    ...imageBlocks(info),
     capLine(note, info),
-    reviewButtons(note),
+    reviewButtons(note, info),
   ]
   if (retracted) {
     blocks.push(context(fmt(M.cardRetracted, { by: retracted.by, reason: escapeNames(retracted.reason) })))
@@ -72,10 +78,10 @@ export function pendingCard(
 }
 
 export function approvedCard(note: Note, info: CardInfo): Block[] {
+  const images = viewImagesButton(note, info)
   return [
     requestLine(note),
     ...quotedSections(note.body),
-    ...imageBlocks(info),
     capLine(note, info),
     section(
       fmt(M.cardApproved, {
@@ -84,19 +90,22 @@ export function approvedCard(note: Note, info: CardInfo): Block[] {
       })
     ),
     actions(
-      button({ action_id: 'review_retract', text: M.btnRetract, style: 'danger', value: String(note.id) })
+      button({ action_id: 'review_retract', text: M.btnRetract, style: 'danger', value: String(note.id) }),
+      ...(images ? [images] : [])
     ),
   ]
 }
 
 function verdictCard(note: Note, info: CardInfo, verdict: string): Block[] {
-  return [
+  const blocks: Block[] = [
     requestLine(note),
     ...quotedSections(note.body),
-    ...imageBlocks(info),
     capLine(note, info),
     section(verdict),
   ]
+  const images = viewImagesButton(note, info)
+  if (images) blocks.push(actions(images))
+  return blocks
 }
 
 export function rejectedCard(note: Note, info: CardInfo): Block[] {

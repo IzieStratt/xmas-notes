@@ -89,6 +89,8 @@ export default {
   imageLabel: "images",
   imageHint: "optional - up to 3 images, 4 MB each (jpg, png, gif or webp). WARNING: these files are auto uploaded to the hack club cdn (cdn.hackclub.com) and get a public link - anyone with the link can see them",
   imageAlt: "image attached to a christmas note",
+  viewImagesButton: "view images",
+  viewImagesTitle: "attached images",
   anonLabel: "send anon",
   anonHint: "quick fyi - if you anon, reviewers will still know who you are - but the recipient won't :)",
   writeSubmit: "send for review",
