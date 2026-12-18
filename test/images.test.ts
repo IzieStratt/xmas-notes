@@ -6,7 +6,6 @@ import {
   ImageError,
   extensionForMime,
   imageId,
-  isImageAllowed,
   parseImageFileIds,
   parseImageFiles,
   sniffImageMime,
@@ -156,22 +155,6 @@ describe('Hack Club CDN upload', () => {
     } finally {
       globalThis.fetch = original
     }
-  })
-})
-
-describe('isImageAllowed (BETA allow-list)', () => {
-  test('nobody is allowed by default, admins included', () => {
-    expect(isImageAllowed({}, 'U0AEYDUCLKF')).toBe(false)
-    expect(isImageAllowed({ image_access: '' }, 'U078VN0UU2K')).toBe(false)
-  })
-
-  test('only listed users can attach images, separators accepted', () => {
-    const settings = { image_access: 'U0AEYDUCLKF, U078VN0UU2K\nU09D42Q0ARJ' }
-    expect(isImageAllowed(settings, 'U0AEYDUCLKF')).toBe(true)
-    expect(isImageAllowed(settings, 'U078VN0UU2K')).toBe(true)
-    expect(isImageAllowed(settings, 'U09D42Q0ARJ')).toBe(true)
-    expect(isImageAllowed(settings, 'U0NOTLISTED')).toBe(false)
-    expect(isImageAllowed(settings, 'U0AEYDUCLK')).toBe(false)
   })
 })
 

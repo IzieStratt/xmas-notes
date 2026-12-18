@@ -47,7 +47,6 @@ import {
   fetchSlackImage,
   imageUrlsForNote,
   imagesAvailable,
-  isImageAllowed,
   parseImageFiles,
   saveImageForNote,
 } from './images'
@@ -86,7 +85,7 @@ export async function writeModal(
       }),
     }),
   ]
-  if (isImageAllowed(settings, userId) && (await imagesAvailable(env))) {
+  if (await imagesAvailable(env)) {
     blocks.push(
       input({
         block_id: 'block_image',
@@ -257,8 +256,6 @@ export async function submitWrite(
   else if (body.length > BODY_MAX) errors.block_body = M.errTooLong
   if (imageRefs.length > MAX_IMAGES_PER_NOTE) {
     errors.block_image = fmt(M.errImageCount, { max: MAX_IMAGES_PER_NOTE })
-  } else if (imageRefs.length > 0 && !isImageAllowed(settings, userId)) {
-    errors.block_image = M.errImageNotAllowed
   }
 
   // Phantom review: a rehearsal, explained in DMs. Nothing is stored, so it
