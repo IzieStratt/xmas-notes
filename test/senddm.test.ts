@@ -4,6 +4,8 @@ import {
   BODY_MAX,
   composeView,
   confirmBlocks,
+  drainDmQueue,
+  enqueueSendDm,
   exportMessage,
   groupLabel,
   groupRecipients,
@@ -280,8 +282,13 @@ function d1Shim(sqlite: Database): any {
           return sqlite.query(sql).get(...(params as any[])) ?? null
         },
         async run() {
-          sqlite.query(sql).run(...(params as any[]))
-          return { meta: {} }
+          const r = sqlite.query(sql).run(...(params as any[])) as any
+          return {
+            meta: {
+              changes: r?.changes ?? 0,
+              last_row_id: Number(r?.lastInsertRowid ?? 0),
+            },
+          }
         },
       }
       return stmt
@@ -516,5 +523,174 @@ describe('preselected options carry their text', () => {
     views.forEach(walk)
     expect(seen.length).toBeGreaterThan(0)
     for (const option of seen) expect(typeof option.text?.text).toBe('string')
+  })
+})
+
+describe('the DM queue sends slowly without duplicating', () => {
+  const setup = () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run(`CREATE TABLE people (
+      user_id TEXT PRIMARY KEY,
+      first_seen TEXT NOT NULL DEFAULT '',
+      opted_out INTEGER NOT NULL DEFAULT 0,
+      opted_out_at TEXT,
+      banned INTEGER NOT NULL DEFAULT 0,
+      banned_at TEXT,
+      banned_by TEXT,
+      banned_reason TEXT,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      home_tab TEXT NOT NULL DEFAULT 'notes',
+      demo INTEGER NOT NULL DEFAULT 0,
+      demo_by TEXT,
+      demo_at TEXT
+    )`)
+    sqlite.run(`CREATE TABLE audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target TEXT,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    )`)
+    sqlite.run(`CREATE TABLE notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      body TEXT NOT NULL,
+      status TEXT NOT NULL,
+      demo INTEGER NOT NULL DEFAULT 0
+    )`)
+    const note = sqlite.prepare(
+      'INSERT INTO notes (sender_id, recipient_id, body, status) VALUES (?, ?, ?, ?)'
+    )
+    note.run('X1', 'U1', 'x', 'approved')
+    note.run('X2', 'U2', 'x', 'approved')
+    note.run('X3', 'U3', 'x', 'approved')
+    const calls: { method: string; body: any }[] = []
+    let ts = 100
+    let historyMessages: any[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input)
+      const method = url.split('/api/')[1]?.split('?')[0] ?? url
+      const body = init?.body
+        ? JSON.parse(String(init.body))
+        : Object.fromEntries(new URL(url).searchParams)
+      calls.push({ method, body })
+      let data: any = { ok: true }
+      if (method === 'conversations.open') data = { ok: true, channel: { id: `D-${body.users[0]}` } }
+      else if (method === 'conversations.history') data = { ok: true, messages: historyMessages }
+      else if (method === 'chat.postMessage') {
+        ts += 1
+        data = { ok: true, ts: String(ts) }
+      }
+      return new Response(JSON.stringify(data), { status: 200 })
+    }) as any
+    const env = {
+      DB: d1Shim(sqlite),
+      OWNER_ID: 'UADMIN',
+      SLACK_BOT_TOKEN: 'x',
+      REVIEW_CHANNEL_ID: 'C1',
+    } as any
+    return {
+      sqlite,
+      env,
+      calls,
+      setHistory: (m: any[]) => {
+        historyMessages = m
+      },
+      restore: () => {
+        globalThis.fetch = realFetch
+      },
+    }
+  }
+
+  test('a group drains across ticks, finishes with one summary, nobody twice', async () => {
+    const h = setup()
+    try {
+      const p: DmPlan = {
+        mode: 'group',
+        group: 'received_no_send',
+        again: false,
+        body: 'hi {user.slack}',
+      }
+      const { ids } = await enqueueSendDm(h.env, 'UADMIN', p)
+      expect(ids.sort()).toEqual(['U1', 'U2', 'U3'])
+      // budget of 4 = exactly one person's worth of Slack calls
+      await drainDmQueue(h.env, { budget: 4, maxMs: 5000 })
+      expect(
+        h.calls.filter((c) => c.method === 'chat.postMessage' && c.body.channel.startsWith('D-U') && c.body.channel !== 'D-UADMIN').length
+      ).toBe(1)
+      expect(
+        h.calls.filter((c) => c.method === 'chat.postMessage' && c.body.channel === 'C1').length
+      ).toBe(2)
+      await drainDmQueue(h.env, { budget: 4, maxMs: 5000 })
+      await drainDmQueue(h.env, { budget: 20, maxMs: 5000 })
+      const dmPosts = h.calls.filter(
+        (c) => c.method === 'chat.postMessage' && c.body.channel.startsWith('D-U') && c.body.channel !== 'D-UADMIN'
+      )
+      expect(dmPosts.map((c) => c.body.channel).sort()).toEqual(['D-U1', 'D-U2', 'D-U3'])
+      // review channel: line + thread per person = 6, then one summary DM
+      expect(
+        h.calls.filter((c) => c.method === 'chat.postMessage' && c.body.channel === 'C1').length
+      ).toBe(6)
+      const adminPosts = h.calls.filter(
+        (c) => c.method === 'chat.postMessage' && c.body.channel === 'D-UADMIN'
+      )
+      expect(adminPosts.length).toBe(1)
+      expect(adminPosts[0]!.body.text).toBe(fmt(M.sendDmDoneGroup, { n: 3 }))
+      const dms = h.sqlite.query('SELECT COUNT(*) AS n FROM admin_dms').get() as any
+      expect(dms.n).toBe(3)
+      // one more drain sends nothing at all
+      const before = h.calls.length
+      await drainDmQueue(h.env, { budget: 40, maxMs: 5000 })
+      expect(h.calls.length).toBe(before)
+    } finally {
+      h.restore()
+    }
+  })
+
+  test('a row that stopped after the DM was posted resumes without a second DM', async () => {
+    const h = setup()
+    try {
+      await drainDmQueue(h.env, { budget: 0, maxMs: 1000 }) // creates the tables
+      h.sqlite
+        .prepare(
+          `INSERT INTO admin_dm_batches (id, admin_id, mode, target, created_at)
+           VALUES ('B1', 'UADMIN', 'group', 'received_no_send', 't')`
+        )
+        .run()
+      h.sqlite
+        .prepare(
+          `INSERT INTO admin_dm_queue
+             (batch_id, admin_id, recipient_id, mode, group_key, template, status, rendered, dm_channel, created_at, updated_at)
+           VALUES ('B1', 'UADMIN', 'U1', 'group', 'received_no_send', 'hi {user.slack}', 'dming', 'hi <@U1>', 'D-U1', 't', 't')`
+        )
+        .run()
+      h.setHistory([
+        { ts: '999.1', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'hi <@U1>' } }] },
+      ])
+      await drainDmQueue(h.env, { budget: 20, maxMs: 5000 })
+      // the DM is already in their history: no second copy is posted
+      expect(
+        h.calls.filter((c) => c.method === 'chat.postMessage' && c.body.channel === 'D-U1')
+      ).toHaveLength(0)
+      expect(
+        h.calls.some((c) => c.method === 'conversations.history' && c.body.channel === 'D-U1')
+      ).toBe(true)
+      // the review thread is completed and the record keeps the existing ts
+      expect(
+        h.calls.filter((c) => c.method === 'chat.postMessage' && c.body.channel === 'C1').length
+      ).toBe(2)
+      const row = h.sqlite
+        .query('SELECT dm_ts, status FROM admin_dm_queue WHERE recipient_id = ?')
+        .get('U1') as any
+      expect(row.dm_ts).toBe('999.1')
+      expect(row.status).toBe('done')
+      const rec = h.sqlite.query('SELECT dm_ts FROM admin_dms').get() as any
+      expect(rec.dm_ts).toBe('999.1')
+    } finally {
+      h.restore()
+    }
   })
 })

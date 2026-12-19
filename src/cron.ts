@@ -31,7 +31,15 @@ import { buildDeliveryMessages } from './delivery'
 import { imageUrlsForNotes, pruneImages } from './images'
 import { allSettings, clearSettingsCache, getIsoSetting, setSettings } from './settings'
 import { addPin, editCanvas, openDm, postMessage } from './slack'
+import { drainDmQueue } from './senddm'
 import { userTzOrNull } from './users'
+
+// The admin DM queue goes out a few people per tick (see senddm.ts): a big
+// group cannot finish inside one invocation's subrequest budget, so the
+// leftovers are drained here every minute.
+async function drainDmQueueStep(env: Env): Promise<void> {
+  await drainDmQueue(env, { budget: 42, maxMs: 15_000 })
+}
 
 export async function runCron(env: Env): Promise<void> {
   // Another isolate may have changed a setting (demo off, a new digest) that
@@ -53,6 +61,7 @@ export async function runCron(env: Env): Promise<void> {
     ['milestone', announceMilestones, real],
     ['canvas', updateStatsCanvas, real],
     ['digest', ensureDigest, real],
+    ['dmqueue', drainDmQueueStep, real],
   ]
   for (const [name, fn, at] of steps) {
     try {

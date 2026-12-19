@@ -29,6 +29,7 @@ import { writeAudit } from './audit'
 import { isAdmin } from './roles'
 import {
   SlackApiError,
+  apiGet,
   deleteMessage,
   openDm,
   postEphemeral,
@@ -46,9 +47,16 @@ const CONFIRM_BODY_MAX = 1500
 // A section tops out at 3000 characters: the confirm list, the export list
 // and the message quotes are all split under this so nothing gets rejected.
 const SECTION_BUDGET = 2600
-// chat.postMessage is rate limited; a group send fans out two messages per
-// person, so a few at a time (with a 429 wait) beats one big burst.
-const SEND_CONCURRENCY = 3
+// Workers Free allows 50 subrequests per invocation and each recipient needs
+// four or five Slack calls, so a batch is drained under this budget and the
+// rest waits for the next cron tick.
+const DM_TICK_BUDGET = 42
+const DM_TICK_MS = 20_000
+// Slack allows roughly one chat.postMessage per second to one channel: the
+// review channel gets two per person, so the two posts are paced apart.
+const REVIEW_GAP_MS = 1100
+const CLAIM_MS = 45_000
+const MAX_ATTEMPTS = 3
 
 // Opting out is absolute: no DM ever reaches someone who opted out, admin or
 // not. It is checked when compose is submitted and again right before each
@@ -88,8 +96,52 @@ async function ensureAdminDms(env: Env): Promise<void> {
     await env.DB.prepare(ADMIN_DMS_DDL).run()
   } catch (err) {
     console.error('ensure admin_dms failed', String(err))
+    return
+  }
+  for (const sql of DM_QUEUE_DDL) {
+    try {
+      await env.DB.prepare(sql).run()
+    } catch (err) {
+      console.error('ensure admin_dm_queue failed', String(err))
+    }
   }
 }
+
+// Same self-heal rule as admin_dms: migration 0014 may not be applied live
+// yet (CI's token has no D1:Edit), so the queue tables are created on first
+// use and the migration just documents them.
+const DM_QUEUE_DDL = [
+  `CREATE TABLE IF NOT EXISTS admin_dm_queue (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id      TEXT NOT NULL,
+    admin_id      TEXT NOT NULL,
+    recipient_id  TEXT NOT NULL,
+    mode          TEXT NOT NULL,
+    group_key     TEXT NOT NULL DEFAULT '',
+    template      TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    dm_channel    TEXT NOT NULL DEFAULT '',
+    dm_ts         TEXT NOT NULL DEFAULT '',
+    rendered      TEXT NOT NULL DEFAULT '',
+    review_ts     TEXT NOT NULL DEFAULT '',
+    dm_record_id  INTEGER NOT NULL DEFAULT 0,
+    thread_ts     TEXT NOT NULL DEFAULT '',
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    error         TEXT NOT NULL DEFAULT '',
+    claim_until   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS admin_dm_queue_status ON admin_dm_queue (status, id)',
+  `CREATE TABLE IF NOT EXISTS admin_dm_batches (
+    id           TEXT PRIMARY KEY,
+    admin_id     TEXT NOT NULL,
+    mode         TEXT NOT NULL,
+    target       TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    summary_sent INTEGER NOT NULL DEFAULT 0
+  )`,
+]
 
 // --- the groups an admin can pick from ---
 
@@ -469,6 +521,11 @@ export async function submitSendDmCompose(
   const errors: Record<string, string> = {}
   if (!body) errors.block_dm_body = M.errSendDmBody
   else if (body.length > BODY_MAX) errors.block_dm_body = M.errSendDmTooLong
+  // A placeholder with the wrong brace (e.g. "(user.slack}") would go out
+  // literally: catch it before it is sent instead of after.
+  else if (/(?<!\{)user\.(name|slack)\}/.test(body)) {
+    errors.block_dm_body = M.errSendDmPlaceholderTypo
+  }
 
   let plan: DmPlan
   if ('block_dm_target' in values) {
@@ -509,7 +566,17 @@ export async function submitSendDmConfirm(
   if (!plan) return {}
   const actorId: string = payload.user.id
   ctx.waitUntil(
-    runSendDm(env, actorId, plan).catch((err) => console.error('send dm failed', String(err)))
+    (async () => {
+      const { ids } = await enqueueSendDm(env, actorId, plan)
+      if (ids.length > 5) {
+        const dm = await openDm(env, actorId)
+        await postMessage(env, {
+          channel: dm,
+          text: fmt(M.sendDmQueued, { n: ids.length }),
+        }).catch((err) => console.error('send dm ack failed', String(err)))
+      }
+      await drainDmQueue(env, { budget: DM_TICK_BUDGET, maxMs: DM_TICK_MS })
+    })().catch((err) => console.error('send dm failed', String(err)))
   )
   return {}
 }
@@ -520,37 +587,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-// chat.postMessage answers 429 with a retry-after; waiting it out is cheaper
-// than losing a message out of the middle of a group send.
-async function sendChat(env: Env, msg: Parameters<typeof postMessage>[1]): Promise<string> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await postMessage(env, msg)
-    } catch (err) {
-      const wait = err instanceof SlackApiError ? err.retryAfter : undefined
-      if (!wait || attempt >= 2) throw err
-      await sleep(Math.min(wait, 30) * 1000)
-    }
-  }
-}
-
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>
-): Promise<R[]> {
-  const out: R[] = new Array(items.length)
-  let next = 0
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    for (;;) {
-      const index = next++
-      if (index >= items.length) return
-      out[index] = await fn(items[index] as T)
-    }
-  })
-  await Promise.all(workers)
-  return out
-}
+class TickDeadline extends Error {}
 
 async function insertDm(
   env: Env,
@@ -586,95 +623,396 @@ async function insertDm(
   return result.meta.last_row_id as number
 }
 
-export type SendOutcome = 'sent' | 'opted_out'
+export interface DmQueueRow {
+  id: number
+  batch_id: string
+  admin_id: string
+  recipient_id: string
+  mode: string
+  group_key: string
+  template: string
+  status: string
+  dm_channel: string
+  dm_ts: string
+  rendered: string
+  review_ts: string
+  dm_record_id: number
+  thread_ts: string
+  attempts: number
+  error: string
+  claim_until: string
+  created_at: string
+  updated_at: string
+}
 
-// One person: their DM first (so a review-channel failure never costs them
-// the message), then the record, then the thread that carries the button.
-// An opted-out person gets nothing at all: no DM, no record, no thread.
-async function sendOne(
+interface DmBatchRow {
+  id: string
+  admin_id: string
+  mode: string
+  target: string
+  created_at: string
+  summary_sent: number
+}
+
+// Put one plan into the queue: a batch row plus one row per recipient. The
+// rows are sent a few at a time by drainDmQueue (right away, then by cron),
+// so a big group can never blow the Worker's subrequest limit mid-send.
+export async function enqueueSendDm(
   env: Env,
-  adminId: string,
-  plan: DmPlan,
-  userId: string
-): Promise<SendOutcome> {
-  if (await hasOptedOut(env, userId)) return 'opted_out'
-  const text = renderDmBody(plan.body, await varsFor(env, userId))
-  const dmChannel = await openDm(env, userId)
-  const dmTs = await sendChat(env, { channel: dmChannel, ...recipientDm(text, adminId) })
+  actorId: string,
+  plan: DmPlan
+): Promise<{ batchId: string; ids: string[] }> {
+  await ensureAdminDms(env)
+  const ids = await planRecipients(env, plan)
+  const batchId = crypto.randomUUID()
+  const now = new Date().toISOString()
+  await env.DB.prepare(
+    'INSERT INTO admin_dm_batches (id, admin_id, mode, target, created_at) VALUES (?1, ?2, ?3, ?4, ?5)'
+  )
+    .bind(
+      batchId,
+      actorId,
+      plan.mode,
+      plan.mode === 'direct' ? plan.target ?? '' : plan.group ?? '',
+      now
+    )
+    .run()
+  for (const id of ids) {
+    await env.DB.prepare(
+      `INSERT INTO admin_dm_queue
+         (batch_id, admin_id, recipient_id, mode, group_key, template, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`
+    )
+      .bind(
+        batchId,
+        actorId,
+        id,
+        plan.mode,
+        plan.mode === 'group' ? plan.group ?? '' : '',
+        plan.body,
+        now,
+        now
+      )
+      .run()
+  }
+  return { batchId, ids }
+}
 
+// Was this rendered message already delivered to this person? Only asked
+// when resuming a row that stopped between posting the DM and saving its ts,
+// so nobody can ever get a second copy of the same DM.
+async function findSentDm(env: Env, channel: string, rendered: string): Promise<string> {
+  try {
+    const data = await apiGet(env, 'conversations.history', { channel, limit: 30 })
+    for (const m of (data.messages as Array<Record<string, any>>) ?? []) {
+      const section = (m.blocks as Array<Record<string, any>> | undefined)?.[0]
+      const text = section?.text?.text
+      if (text === rendered) return String(m.ts)
+    }
+  } catch (err) {
+    console.error('dm history check failed', String(err))
+  }
+  return ''
+}
+
+// One queue row, from wherever it left off. Every step is saved before the
+// next one starts, and each step is skipped when already recorded.
+async function processQueueRow(
+  env: Env,
+  row: DmQueueRow,
+  pace: () => Promise<void>
+): Promise<void> {
+  const now = () => new Date().toISOString()
+  let status = row.status
+  let rendered = row.rendered
+  let dmChannel = row.dm_channel
+  let dmTs = row.dm_ts
+  let reviewTs = row.review_ts
+  let recordId = row.dm_record_id
+  let threadTs = row.thread_ts
+
+  if (status === 'pending') {
+    if (await hasOptedOut(env, row.recipient_id)) {
+      await env.DB.prepare(
+        "UPDATE admin_dm_queue SET status = 'opted_out', claim_until = '', updated_at = ?2 WHERE id = ?1"
+      )
+        .bind(row.id, now())
+        .run()
+      return
+    }
+    rendered = /\{user\.name\}/.test(row.template)
+      ? renderDmBody(row.template, await varsFor(env, row.recipient_id))
+      : renderDmBody(row.template, { name: '', slack: `<@${row.recipient_id}>` })
+    dmChannel = await openDm(env, row.recipient_id)
+    // Saved before the message goes out: if the worker dies in between, the
+    // resume finds the DM in the person's history and does not send it again.
+    await env.DB.prepare(
+      "UPDATE admin_dm_queue SET status = 'dming', rendered = ?2, dm_channel = ?3, updated_at = ?4 WHERE id = ?1"
+    )
+      .bind(row.id, rendered, dmChannel, now())
+      .run()
+    status = 'dming'
+  }
+
+  if (status === 'dming') {
+    const existing = row.status === 'dming' ? await findSentDm(env, dmChannel, rendered) : ''
+    dmTs = existing
+      ? existing
+      : await postMessage(env, { channel: dmChannel, ...recipientDm(rendered, row.admin_id) })
+    await env.DB.prepare(
+      "UPDATE admin_dm_queue SET status = 'dm_sent', dm_ts = ?2, rendered = ?3, updated_at = ?4 WHERE id = ?1"
+    )
+      .bind(row.id, dmTs, rendered, now())
+      .run()
+    status = 'dm_sent'
+  }
+
+  if (status === 'dm_sent') {
+    if (!reviewTs) {
+      await pace()
+      const line =
+        row.mode === 'direct'
+          ? fmt(M.dmReviewLineDirect, { admin: row.admin_id, user: row.recipient_id })
+          : fmt(M.dmReviewLineGroup, { admin: row.admin_id, user: row.recipient_id })
+      reviewTs = await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text: line })
+      await env.DB.prepare('UPDATE admin_dm_queue SET review_ts = ?2, updated_at = ?3 WHERE id = ?1')
+        .bind(row.id, reviewTs, now())
+        .run()
+    }
+    if (!recordId) {
+      recordId = await insertDm(env, {
+        adminId: row.admin_id,
+        recipientId: row.recipient_id,
+        mode: row.mode,
+        groupKey: row.group_key,
+        body: rendered,
+        dmChannel,
+        dmTs,
+        reviewTs,
+      })
+      await env.DB.prepare(
+        'UPDATE admin_dm_queue SET dm_record_id = ?2, updated_at = ?3 WHERE id = ?1'
+      )
+        .bind(row.id, recordId, now())
+        .run()
+    }
+    if (!threadTs) {
+      await pace()
+      threadTs = await postMessage(env, {
+        channel: env.REVIEW_CHANNEL_ID,
+        thread_ts: reviewTs,
+        text: fmt(M.dmThreadFrom, { admin: row.admin_id }),
+        blocks: threadBlocks(row.admin_id, rendered, recordId),
+      })
+      await env.DB.prepare('UPDATE admin_dms SET thread_ts = ?2 WHERE id = ?1')
+        .bind(recordId, threadTs)
+        .run()
+      await env.DB.prepare('UPDATE admin_dm_queue SET thread_ts = ?2, updated_at = ?3 WHERE id = ?1')
+        .bind(row.id, threadTs, now())
+        .run()
+    }
+  }
+
+  await env.DB.prepare(
+    "UPDATE admin_dm_queue SET status = 'done', claim_until = '', updated_at = ?2 WHERE id = ?1"
+  )
+    .bind(row.id, now())
+    .run()
+}
+
+function summaryText(
+  batch: DmBatchRow,
+  counts: { sent: number; skipped: number; failed: number }
+): string {
+  const { sent, skipped, failed } = counts
+  if (sent + skipped + failed === 0) return M.sendDmNobody
+  if (sent === 0 && failed === 0 && skipped > 0) return fmt(M.sendDmOptedOut, { n: skipped })
+  const base =
+    failed > 0
+      ? fmt(M.sendDmDonePartial, { n: sent, failed })
+      : batch.mode === 'direct'
+        ? fmt(M.sendDmDoneDirect, { name: `<@${batch.target}>` })
+        : fmt(M.sendDmDoneGroup, { n: sent })
+  return skipped > 0 ? `${base}\n${fmt(M.sendDmDoneOptedOut, { n: skipped })}` : base
+}
+
+// Batches whose rows are all finished get their audit line and one summary
+// DM. budget is the object shared with drainDmQueue so the two Slack calls
+// it needs come out of the same per-invocation allowance.
+async function finishQueueBatches(env: Env, budget: { left: number }): Promise<void> {
+  const batches = await env.DB.prepare(
+    'SELECT * FROM admin_dm_batches WHERE summary_sent = 0 ORDER BY created_at LIMIT 10'
+  ).all<DmBatchRow>()
+  for (const batch of batches.results ?? []) {
+    if (budget.left < 2) return
+    const active = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM admin_dm_queue WHERE batch_id = ?1 AND status IN ('pending', 'dming', 'dm_sent')"
+    )
+      .bind(batch.id)
+      .first<{ n: number }>()
+    if ((active?.n ?? 0) > 0) continue
+    const counts = await env.DB.prepare(
+      'SELECT status, COUNT(*) AS n FROM admin_dm_queue WHERE batch_id = ?1 GROUP BY status'
+    )
+      .bind(batch.id)
+      .all<{ status: string; n: number }>()
+    const count = (s: string) => counts.results?.find((r) => r.status === s)?.n ?? 0
+    const summary = { sent: count('done'), skipped: count('opted_out'), failed: count('failed') }
+    // Claim the summary before posting: a second drain (or a crash) must not
+    // send it twice.
+    const claim = await env.DB.prepare(
+      'UPDATE admin_dm_batches SET summary_sent = 1 WHERE id = ?1 AND summary_sent = 0'
+    )
+      .bind(batch.id)
+      .run()
+    if ((claim.meta?.changes ?? 0) === 0) continue
+    budget.left -= 2
+    await writeAudit(env.DB, batch.admin_id, 'dm.send', batch.target || null, String(summary.sent))
+    try {
+      const dm = await openDm(env, batch.admin_id)
+      await postMessage(env, { channel: dm, text: summaryText(batch, summary) })
+    } catch (err) {
+      console.error('send dm summary failed', String(err))
+    }
+  }
+}
+
+// Send as much of the queue as this invocation can afford: a small budget of
+// Slack subrequests, a wall-clock cap, and one review-channel post a second.
+// Safe to call from anywhere, as often as you like: rows are claimed, steps
+// are saved, and a resumed row never sends a second DM.
+export async function drainDmQueue(
+  env: Env,
+  opts: { budget?: number; maxMs?: number } = {}
+): Promise<void> {
+  await ensureAdminDms(env)
+  const budget = { left: opts.budget ?? DM_TICK_BUDGET }
+  const deadline = Date.now() + (opts.maxMs ?? DM_TICK_MS)
+  let lastReviewPost = 0
+  const now = () => new Date().toISOString()
+  const pace = async () => {
+    const wait = REVIEW_GAP_MS - (Date.now() - lastReviewPost)
+    if (wait > 0) {
+      if (Date.now() + wait >= deadline) throw new TickDeadline()
+      await sleep(wait)
+    }
+    lastReviewPost = Date.now()
+  }
+
+  while (budget.left >= 4 && Date.now() < deadline) {
+    const row = await env.DB.prepare(
+      `SELECT * FROM admin_dm_queue
+         WHERE status IN ('pending', 'dming', 'dm_sent')
+           AND (claim_until = '' OR claim_until < ?1)
+         ORDER BY id LIMIT 1`
+    )
+      .bind(now())
+      .first<DmQueueRow>()
+    if (!row) break
+    const needsName = /\{user\.name\}/.test(row.template)
+    const cost = row.status === 'pending' ? 4 + (needsName ? 1 : 0) : row.status === 'dming' ? 4 : 2
+    if (cost > budget.left) break
+    const claimUntil = new Date(Date.now() + CLAIM_MS).toISOString()
+    const claimed = await env.DB.prepare(
+      `UPDATE admin_dm_queue SET claim_until = ?2
+        WHERE id = ?1 AND status = ?3 AND (claim_until = '' OR claim_until < ?4)`
+    )
+      .bind(row.id, claimUntil, row.status, now())
+      .run()
+    if ((claimed.meta?.changes ?? 0) === 0) continue
+    budget.left -= cost
+    try {
+      await processQueueRow(env, row, pace)
+    } catch (err) {
+      if (err instanceof TickDeadline) {
+        await env.DB.prepare("UPDATE admin_dm_queue SET claim_until = '' WHERE id = ?1")
+          .bind(row.id)
+          .run()
+        break
+      }
+      console.error('dm queue row failed', row.id, String(err))
+      const fresh = await env.DB.prepare('SELECT * FROM admin_dm_queue WHERE id = ?1')
+        .bind(row.id)
+        .first<DmQueueRow>()
+      const attempts = (fresh?.attempts ?? row.attempts) + 1
+      const rateLimited =
+        err instanceof SlackApiError &&
+        (err.retryAfter !== undefined ||
+          err.slackError === 'http_429' ||
+          err.slackError === 'ratelimited')
+      const failed = !rateLimited && attempts >= MAX_ATTEMPTS
+      // Leave the saved progress where it is: a retry resumes the same row
+      // instead of starting it over.
+      await env.DB.prepare(
+        'UPDATE admin_dm_queue SET attempts = ?2, error = ?3, status = ?4, claim_until = ?5, updated_at = ?6 WHERE id = ?1'
+      )
+        .bind(
+          row.id,
+          attempts,
+          String(err).slice(0, 300),
+          failed ? 'failed' : (fresh?.status ?? 'pending'),
+          '',
+          now()
+        )
+        .run()
+      if (rateLimited) break
+    }
+  }
+  if (budget.left >= 2 && Date.now() < deadline) {
+    await finishQueueBatches(env, budget)
+  }
+}
+
+export async function runSendDm(env: Env, actorId: string, plan: DmPlan): Promise<void> {
+  await enqueueSendDm(env, actorId, plan)
+  await drainDmQueue(env)
+}
+
+// One-off repair: record a DM that already went out before the worker
+// stopped, so it has its review thread and retract button and the group
+// leaves that person out from now on.
+export async function recordSentDm(
+  env: Env,
+  row: {
+    adminId: string
+    recipientId: string
+    mode: 'direct' | 'group'
+    groupKey: string
+    body: string
+    dmChannel: string
+    dmTs: string
+  }
+): Promise<{ ok: boolean; id?: number; note: string }> {
+  await ensureAdminDms(env)
+  const existing = await env.DB.prepare('SELECT id FROM admin_dms WHERE dm_ts = ?1')
+    .bind(row.dmTs)
+    .first<{ id: number }>()
+  if (existing) return { ok: true, id: existing.id, note: 'already recorded' }
   const line =
-    plan.mode === 'direct'
-      ? fmt(M.dmReviewLineDirect, { admin: adminId, user: userId })
-      : fmt(M.dmReviewLineGroup, { admin: adminId, user: userId })
-  const reviewTs = await sendChat(env, { channel: env.REVIEW_CHANNEL_ID, text: line })
-
+    row.mode === 'direct'
+      ? fmt(M.dmReviewLineDirect, { admin: row.adminId, user: row.recipientId })
+      : fmt(M.dmReviewLineGroup, { admin: row.adminId, user: row.recipientId })
+  const reviewTs = await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text: line })
   const id = await insertDm(env, {
-    adminId,
-    recipientId: userId,
-    mode: plan.mode,
-    groupKey: plan.mode === 'group' ? plan.group ?? '' : '',
-    body: text,
-    dmChannel,
-    dmTs,
+    adminId: row.adminId,
+    recipientId: row.recipientId,
+    mode: row.mode,
+    groupKey: row.groupKey,
+    body: row.body,
+    dmChannel: row.dmChannel,
+    dmTs: row.dmTs,
     reviewTs,
   })
-
-  const threadTs = await sendChat(env, {
+  const threadTs = await postMessage(env, {
     channel: env.REVIEW_CHANNEL_ID,
     thread_ts: reviewTs,
-    text: fmt(M.dmThreadFrom, { admin: adminId }),
-    blocks: threadBlocks(adminId, text, id),
+    text: fmt(M.dmThreadFrom, { admin: row.adminId }),
+    blocks: threadBlocks(row.adminId, row.body, id),
   })
   await env.DB.prepare('UPDATE admin_dms SET thread_ts = ?2 WHERE id = ?1')
     .bind(id, threadTs)
     .run()
-  return 'sent'
-}
-
-export async function runSendDm(env: Env, actorId: string, plan: DmPlan): Promise<void> {
-  await ensureAdminDms(env)
-  const ids = await planRecipients(env, plan)
-  if (ids.length === 0) {
-    const dm = await openDm(env, actorId)
-    await postMessage(env, { channel: dm, text: M.sendDmNobody })
-    return
-  }
-
-  const results = await mapLimit(ids, SEND_CONCURRENCY, (id) =>
-    sendOne(env, actorId, plan, id).catch((err): SendOutcome | 'failed' => {
-      console.error('send dm to one person failed', String(err))
-      return 'failed'
-    })
-  )
-  const sent = results.filter((r) => r === 'sent').length
-  const skipped = results.filter((r) => r === 'opted_out').length
-  const failed = results.filter((r) => r === 'failed').length
-
-  await writeAudit(
-    env.DB,
-    actorId,
-    'dm.send',
-    plan.mode === 'direct' ? (plan.target ?? '') : (plan.group ?? ''),
-    String(sent)
-  )
-
-  let text: string
-  if (sent === 0 && failed === 0 && skipped > 0) {
-    text = fmt(M.sendDmOptedOut, { n: skipped })
-  } else {
-    const base =
-      failed > 0
-        ? fmt(M.sendDmDonePartial, { n: sent, failed })
-        : plan.mode === 'direct'
-          ? fmt(M.sendDmDoneDirect, { name: `<@${ids[0]}>` })
-          : fmt(M.sendDmDoneGroup, { n: sent })
-    text =
-      skipped > 0 ? `${base}\n${fmt(M.sendDmDoneOptedOut, { n: skipped })}` : base
-  }
-  const dm = await openDm(env, actorId)
-  await postMessage(env, { channel: dm, text }).catch((err) =>
-    console.error('send dm summary failed', String(err))
-  )
+  return { ok: true, id, note: 'recorded' }
 }
 
 // --- export ---
