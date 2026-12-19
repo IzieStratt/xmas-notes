@@ -211,6 +211,12 @@ const DRAFTS = {
   withdrawTooLate: 'Too late to withdraw: it goes out at midnight, {recipient} time.',
   errWithdrawTooLate: 'Too late to withdraw this note.',
   errWithdrawState: 'This note can no longer be withdrawn.',
+  reviewWithdrawn: '<@{sender}> withdrew their note to <@{recipient}>.',
+  reviewOptOut: '<@{user}> opted out of xmas notes.',
+  reviewOptOutCancelled: '<@{user}> opted out of xmas notes - {n} notes waiting for them were cancelled.',
+  reviewOptIn: '<@{user}> opted back in to xmas notes.',
+  reviewOptInRestored: '<@{user}> opted back in to xmas notes - {n} notes restored.',
+  reviewOptInLate: '<@{user}> opted back in to xmas notes, too late to restore anything.',
   errWithdrawDisabled: 'Withdrawing is turned off for this event.',
 
   // --- status lines in "your notes" ---

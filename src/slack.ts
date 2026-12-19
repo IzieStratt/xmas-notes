@@ -70,6 +70,7 @@ export async function postMessage(
     text?: string
     blocks?: Record<string, unknown>[]
     thread_ts?: string
+    reply_broadcast?: boolean
     unfurl_links?: boolean
     unfurl_media?: boolean
   }

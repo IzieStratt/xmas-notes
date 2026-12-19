@@ -18,7 +18,7 @@ import { M, fmt } from './messages'
 import { getNote, withdrawNote } from './notes'
 import { getPerson } from './people'
 import { allSettings, isOn } from './settings'
-import { openView, updateMessage } from './slack'
+import { openView, postMessage, updateMessage } from './slack'
 import { withdrawDeadline } from './time'
 import { userDisplayMrkdwn, userTz } from './users'
 
@@ -112,6 +112,25 @@ async function runWithdraw(
   if (fresh.review_ts) {
     const info = await cardInfoFor(env, fresh)
     await editCard(env, fresh, withdrawnCard(fresh, info))
+    // In the card's thread, with "also send to channel" so it shows in the
+    // feed without becoming a second top-level message.
+    await postMessage(env, {
+      channel: env.REVIEW_CHANNEL_ID,
+      thread_ts: fresh.review_ts,
+      reply_broadcast: true,
+      text: fmt(M.reviewWithdrawn, {
+        sender: fresh.sender_id,
+        recipient: fresh.recipient_id,
+      }),
+    }).catch((err) => console.error('withdraw notice failed', String(err)))
+  } else {
+    await postMessage(env, {
+      channel: env.REVIEW_CHANNEL_ID,
+      text: fmt(M.reviewWithdrawn, {
+        sender: fresh.sender_id,
+        recipient: fresh.recipient_id,
+      }),
+    }).catch((err) => console.error('withdraw notice failed', String(err)))
   }
   if (wasPending) await refreshDigest(env)
   await republishHome(env, senderId)

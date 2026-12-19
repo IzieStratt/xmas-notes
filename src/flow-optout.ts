@@ -54,6 +54,16 @@ export async function runOptOut(env: Env, userId: string): Promise<void> {
     cancelable.length === 0 ? M.optOutDone : fmt(M.optOutDoneN, { n: cancelable.length })
   await postMessage(env, { channel: dmChannel, text })
 
+  // Tell the review channel too: reviewers see why the person's cards
+  // vanished from the queue.
+  const notice =
+    cancelable.length === 0
+      ? fmt(M.reviewOptOut, { user: userId })
+      : fmt(M.reviewOptOutCancelled, { user: userId, n: cancelable.length })
+  await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text: notice }).catch((err) =>
+    console.error('opt out review notice failed', String(err))
+  )
+
   // The notes are cancelled already, so one sender who cannot be reached must
   // not cost every sender after them their DM and card.
   for (const note of cancelable) {
@@ -114,6 +124,15 @@ export async function runOptIn(env: Env, userId: string): Promise<void> {
       ? M.optInDone
       : fmt(M.optInDoneN, { n: restoredIds.length })
   await postMessage(env, { channel: dmChannel, text })
+
+  const notice = late
+    ? fmt(M.reviewOptInLate, { user: userId })
+    : restoredIds.length === 0
+      ? fmt(M.reviewOptIn, { user: userId })
+      : fmt(M.reviewOptInRestored, { user: userId, n: restoredIds.length })
+  await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text: notice }).catch((err) =>
+    console.error('opt in review notice failed', String(err))
+  )
 
   // Opting out rewrote each card to "cancelled" with no buttons, took the
   // help-channel line away and told the sender it was off. Undo all three,
