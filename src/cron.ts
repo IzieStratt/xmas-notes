@@ -24,14 +24,19 @@ import {
   listPendingWithoutCard,
   listRecipientsDue,
   markSentMany,
+  oldestPendingCard,
+  pendingSummary,
   statusCounts,
 } from './notes'
 import { getPerson } from './people'
 import { buildDeliveryMessages } from './delivery'
 import { imageUrlsForNotes, pruneImages } from './images'
-import { allSettings, clearSettingsCache, getIsoSetting, setSettings } from './settings'
+import { allSettings, clearSettingsCache, getIsoSetting, isOn, setSettings } from './settings'
 import { addPin, editCanvas, openDm, postMessage } from './slack'
 import { drainDmQueue } from './senddm'
+import { nudgeDecision, nudgeText } from './reviewers'
+import { actions, button, section } from './blocks'
+import { permalink } from './digest'
 import { cachedUserTz, userTzOrNull } from './users'
 
 // Everything a cron invocation can spend on Slack fetches adds up against
@@ -71,6 +76,7 @@ export async function runCron(env: Env): Promise<void> {
     ['deliver', deliverAll, now],
     ['blank', blankOldBodies, real],
     ['milestone', announceMilestones, real],
+    ['nudge', nudgeReviewQueue, real],
     ['canvas', updateStatsCanvas, real],
     ['digest', ensureDigest, real],
     ['dmqueue', drainDmQueueStep, real],
@@ -467,6 +473,69 @@ async function announceMilestones(env: Env): Promise<void> {
     })
   } catch (err) {
     console.error('milestone post failed', String(err))
+  }
+}
+
+// --- nudge the review channel when the queue goes stale or review closes ---
+// Real clock: demo notes are auto-approved, so they never sit in the queue.
+
+async function claimSetting(env: Env, key: string, from: string, to: string): Promise<boolean> {
+  // Compare-and-swap: two isolates running the same minute cannot both win.
+  const res = await env.DB
+    .prepare(
+      `INSERT INTO settings (key, value) VALUES (?1, ?3)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE settings.value = ?2`
+    )
+    .bind(key, from, to)
+    .run()
+  clearSettingsCache()
+  return (res.meta?.changes ?? 0) > 0
+}
+
+async function nudgeReviewQueue(env: Env, now: Date, budget: CronBudget): Promise<void> {
+  const settings = await allSettings(env.DB)
+  if (!isOn(settings.queue_nudge)) return
+  if (budget.left < 1) return
+  const queue = await pendingSummary(env.DB)
+  const reviewClose = settings.review_close ?? ''
+  const kind = nudgeDecision({
+    now: now.getTime(),
+    pending: queue.n,
+    oldest: queue.oldest,
+    reviewClose,
+    closeWarnedFor: settings.nudge_close_for ?? '',
+    lastNudgeAt: settings.nudge_last_at ?? '',
+  })
+  if (!kind) return
+
+  // Claim first, post second: a failed write must never mean a post a minute.
+  const claimed =
+    kind === 'closing'
+      ? await claimSetting(env, 'nudge_close_for', settings.nudge_close_for ?? '', reviewClose)
+      : await claimSetting(env, 'nudge_last_at', settings.nudge_last_at ?? '', now.toISOString())
+  if (!claimed) return
+  // A closing warning also counts as the latest nudge.
+  if (kind === 'closing') await setSettings(env.DB, { nudge_last_at: now.toISOString() })
+
+  budget.left -= 1
+  const text = nudgeText(kind, { now: now.getTime(), pending: queue.n, oldest: queue.oldest, reviewClose })
+  const oldest = await oldestPendingCard(env.DB)
+  const blocks = [section(text)]
+  if (oldest?.review_ts) {
+    blocks.push(
+      actions(
+        button({
+          action_id: 'digest_open',
+          text: M.adminGlanceReview,
+          url: permalink(env.REVIEW_CHANNEL_ID, oldest.review_ts),
+        })
+      )
+    )
+  }
+  try {
+    await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text, blocks })
+  } catch (err) {
+    console.error('queue nudge failed', String(err))
   }
 }
 

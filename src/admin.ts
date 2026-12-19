@@ -7,6 +7,7 @@ import {
   checkboxes,
   context,
   datetimePicker,
+  divider,
   header,
   input,
   modal,
@@ -43,12 +44,14 @@ import {
   listRecipientNotes,
   listSenderActiveNotes,
   rejectNote,
+  reviewerTallies,
   statusCounts,
   type Note,
+  type ReviewerTally,
 } from './notes'
 import { previewText } from './render'
 import { clearBan, countOptedOut, ensurePerson, listBanned, listDemoMembers, listOptedOut, setBanned, setIsAdmin } from './people'
-import { clearReviewerCache, isOwner, isAdmin } from './roles'
+import { clearReviewerCache, isOwner, isAdmin, reviewChannelMembers } from './roles'
 import { recentAudit, writeAudit } from './audit'
 import { allSettings, isOn, parseAllowList, setSettings } from './settings'
 import {
@@ -61,7 +64,7 @@ import {
   updateMessage,
   updateView,
 } from './slack'
-import { userDisplayMrkdwn, userDisplayPlain } from './users'
+import { slackUser, userDisplayMrkdwn, userDisplayPlain } from './users'
 import { fmtUtc } from './time'
 
 async function guardAdmin(env: Env, actorId: string): Promise<boolean> {
@@ -94,6 +97,7 @@ const SETTINGS_FIELDS: SettingsField[] = [
   { block: 'block_set_paused', action: 'paused', key: 'submissions_paused', label: 'setPaused', kind: 'toggle' },
   { block: 'block_set_anon', action: 'anon', key: 'allow_anonymous', label: 'setAllowAnonymous', kind: 'toggle' },
   { block: 'block_set_withdraw', action: 'withdraw', key: 'allow_withdraw', label: 'setAllowWithdraw', kind: 'toggle' },
+  { block: 'block_set_nudge', action: 'nudge', key: 'queue_nudge', label: 'setQueueNudge', kind: 'toggle' },
   { block: 'block_set_allowlist', action: 'allowlist', key: 'sender_allowlist', label: 'setSenderAllowlist', kind: 'users', hint: 'setAllowlistHint', optional: true },
   { block: 'block_set_bulk', action: 'bulk', key: 'bulk_access', label: 'setBulkAccess', kind: 'users', hint: 'setBulkAccessHint', optional: true },
   { block: 'block_cap_pair', action: 'cap_pair', key: 'cap_pair', label: 'setCapPair', kind: 'cap' },
@@ -287,40 +291,155 @@ async function applySettings(
 }
 
 // --- roles ---
+//
+// One screen that shows who holds each role right now, with a Remove button
+// next to each person, and two pickers underneath to add several at once.
+// Reviewers are the review channel's live membership, so the list is read
+// from Slack (bots filtered out), with each person's review count beside it.
+
+// Two rosters of this size plus the pickers stay under Slack's 100 blocks.
+const ROSTER_MAX = 40
+
+// Drops bots, this app and deactivated accounts. A failed lookup keeps the
+// person: hiding a real reviewer would be worse than showing a bot.
+async function humansOnly(env: Env, ids: string[]): Promise<string[]> {
+  const keep = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const user = await slackUser(env, id)
+        return !(user?.is_bot || user?.is_app_user || user?.deleted || id === 'USLACKBOT')
+      } catch {
+        return true
+      }
+    })
+  )
+  return ids.filter((_, i) => keep[i])
+}
+
+// Human review channel members, sorted busiest first. Null when Slack would
+// not give the member list (missing scope, rate limit).
+export async function currentReviewers(env: Env): Promise<string[] | null> {
+  let members: string[]
+  try {
+    members = await reviewChannelMembers(env)
+  } catch (err) {
+    console.error('reviewer list failed', String(err))
+    return null
+  }
+  return humansOnly(env, members)
+}
+
+function reviewedLine(total: number): string {
+  if (total === 0) return M.rolesReviewedNone
+  if (total === 1) return M.rolesReviewedOne
+  return fmt(M.rolesReviewedN, { n: total })
+}
+
+function personRow(
+  text: string,
+  remove?: { action_id: string; value: string; confirmText: string }
+): Block {
+  const block = section(text)
+  if (remove) {
+    block.accessory = button({
+      action_id: remove.action_id,
+      text: M.rolesRemove,
+      style: 'danger',
+      value: remove.value,
+      confirm: {
+        title: M.rolesRemoveConfirmTitle,
+        text: remove.confirmText,
+        confirm: M.rolesRemove,
+        deny: M.cancel,
+      },
+    })
+  }
+  return block
+}
 
 export async function adminRolesModal(env: Env): Promise<Record<string, unknown>> {
-  const admins = await env.DB
-    .prepare(
-      'SELECT user_id FROM people WHERE is_admin = 1 AND user_id != ?1 ORDER BY user_id LIMIT 12'
-    )
-    .bind(env.OWNER_ID)
-    .all<{ user_id: string }>()
-  const names = await Promise.all((admins.results ?? []).map((p) => userDisplayMrkdwn(env, p.user_id)))
+  const [reviewers, adminRows, tallies] = await Promise.all([
+    currentReviewers(env),
+    env.DB
+      .prepare('SELECT user_id FROM people WHERE is_admin = 1 AND user_id != ?1 ORDER BY user_id')
+      .bind(env.OWNER_ID)
+      .all<{ user_id: string }>(),
+    reviewerTallies(env.DB),
+  ])
+  const reviewed = new Map(tallies.map((t) => [t.user_id, t.total]))
+  const admins = (adminRows.results ?? []).map((r) => r.user_id)
 
-  const field = (block: string, action: string, label: string) =>
-    input({
-      block_id: block,
-      label,
-      optional: true,
-      element: usersSelect({ action_id: action }),
+  const blocks: Block[] = []
+
+  // Reviewers, busiest first.
+  if (reviewers === null) {
+    blocks.push(section(fmt(M.rolesReviewersTitle, { n: '?' })), context(M.rolesReviewersUnavailable))
+  } else {
+    const sorted = [...reviewers].sort((a, b) => (reviewed.get(b) ?? 0) - (reviewed.get(a) ?? 0))
+    blocks.push(section(fmt(M.rolesReviewersTitle, { n: sorted.length })))
+    if (sorted.length === 0) blocks.push(context(M.rolesReviewersNone))
+    const shown = sorted.slice(0, ROSTER_MAX)
+    const names = await Promise.all(shown.map((id) => userDisplayMrkdwn(env, id)))
+    shown.forEach((id, i) => {
+      const name = names[i] ?? `<@${id}>`
+      blocks.push(
+        personRow(`${name}\n${reviewedLine(reviewed.get(id) ?? 0)}`, {
+          action_id: `admin_role_remove_reviewer:${id}`,
+          value: id,
+          confirmText: fmt(M.rolesRemoveReviewerConfirm, { name }),
+        })
+      )
     })
+    if (sorted.length > shown.length) {
+      blocks.push(context(fmt(M.rolesMore, { n: sorted.length - shown.length })))
+    }
+  }
+  blocks.push(
+    input({
+      block_id: 'block_add_reviewers',
+      label: M.roleAddReviewer,
+      optional: true,
+      element: usersMultiSelect({ action_id: 'add_reviewers', placeholder: M.rolesAddPlaceholder }),
+    }),
+    divider()
+  )
+
+  // Admins: the owner first and without a button, then everyone else.
+  blocks.push(section(fmt(M.rolesAdminsTitle, { n: admins.length + 1 })))
+  const shownAdmins = admins.slice(0, ROSTER_MAX)
+  const [ownerName, ...adminNames] = await Promise.all([
+    userDisplayMrkdwn(env, env.OWNER_ID),
+    ...shownAdmins.map((id) => userDisplayMrkdwn(env, id)),
+  ])
+  blocks.push(personRow(fmt(M.rolesOwnerRow, { name: ownerName ?? `<@${env.OWNER_ID}>` })))
+  shownAdmins.forEach((id, i) => {
+    const name = adminNames[i] ?? `<@${id}>`
+    blocks.push(
+      personRow(name, {
+        action_id: `admin_role_remove_admin:${id}`,
+        value: id,
+        confirmText: fmt(M.rolesRemoveAdminConfirm, { name }),
+      })
+    )
+  })
+  if (admins.length > shownAdmins.length) {
+    blocks.push(context(fmt(M.rolesMore, { n: admins.length - shownAdmins.length })))
+  }
+  blocks.push(
+    input({
+      block_id: 'block_add_admins',
+      label: M.roleAddAdmin,
+      optional: true,
+      element: usersMultiSelect({ action_id: 'add_admins', placeholder: M.rolesAddPlaceholder }),
+    })
+  )
 
   return modal({
     callback_id: 'admin_roles',
     title: M.rolesModalTitle,
     submit: M.roleSubmit,
-    close: M.cancel,
-    blocks: [
-      context(
-        names.length > 0
-          ? fmt(M.rolesCurrentAdmins, { names: names.join(', ') })
-          : M.rolesCurrentNone
-      ),
-      field('block_add_reviewer', 'add_reviewer', M.roleAddReviewer),
-      field('block_remove_reviewer', 'remove_reviewer', M.roleRemoveReviewer),
-      field('block_add_admin', 'add_admin', M.roleAddAdmin),
-      field('block_remove_admin', 'remove_admin', M.roleRemoveAdmin),
-    ],
+    close: M.close,
+    blocks,
   })
 }
 
@@ -331,22 +450,16 @@ export async function submitAdminRoles(
 ): Promise<{ response_action: 'errors'; errors: Record<string, string> } | Record<string, never>> {
   if (!(await guardAdmin(env, payload.user.id))) return {}
   const values = payload.view.state.values ?? {}
-  const addReviewer: string | undefined = values.block_add_reviewer?.add_reviewer?.selected_user
-  const removeReviewer: string | undefined =
-    values.block_remove_reviewer?.remove_reviewer?.selected_user
-  const addAdmin: string | undefined = values.block_add_admin?.add_admin?.selected_user
-  const removeAdmin: string | undefined = values.block_remove_admin?.remove_admin?.selected_user
+  const addReviewers: string[] = values.block_add_reviewers?.add_reviewers?.selected_users ?? []
+  const addAdmins: string[] = values.block_add_admins?.add_admins?.selected_users ?? []
 
-  if (!addReviewer && !removeReviewer && !addAdmin && !removeAdmin) {
-    return { response_action: 'errors', errors: { block_add_reviewer: M.errRoleNone } }
-  }
-  if (removeAdmin && isOwner(env, removeAdmin)) {
-    return { response_action: 'errors', errors: { block_remove_admin: M.errOwnerProtected } }
+  if (addReviewers.length === 0 && addAdmins.length === 0) {
+    return { response_action: 'errors', errors: { block_add_reviewers: M.errRoleNone } }
   }
 
   const actorId: string = payload.user.id
   ctx.waitUntil(
-    applyRoles(env, actorId, { addReviewer, removeReviewer, addAdmin, removeAdmin }).catch((err) =>
+    applyRoles(env, actorId, { addReviewers, addAdmins }).catch((err) =>
       console.error('roles update failed', String(err))
     )
   )
@@ -357,37 +470,61 @@ async function applyRoles(
   env: Env,
   actorId: string,
   changes: {
-    addReviewer?: string
+    addReviewers?: string[]
     removeReviewer?: string
-    addAdmin?: string
+    addAdmins?: string[]
     removeAdmin?: string
   }
 ): Promise<void> {
-  if (changes.addReviewer) {
-    await inviteToChannel(env, env.REVIEW_CHANNEL_ID, changes.addReviewer).catch((err) => {
-      if (err?.slackError !== 'already_in_channel') throw err
-    })
-    await writeAudit(env.DB, actorId, 'reviewer.add', changes.addReviewer)
+  try {
+    for (const id of changes.addReviewers ?? []) {
+      await inviteToChannel(env, env.REVIEW_CHANNEL_ID, id).catch((err) => {
+        if (err?.slackError !== 'already_in_channel') throw err
+      })
+      await writeAudit(env.DB, actorId, 'reviewer.add', id)
+    }
+    if (changes.removeReviewer) {
+      await kickFromChannel(env, env.REVIEW_CHANNEL_ID, changes.removeReviewer).catch((err) => {
+        if (err?.slackError !== 'not_in_channel') throw err
+      })
+      await writeAudit(env.DB, actorId, 'reviewer.remove', changes.removeReviewer)
+    }
+    for (const id of changes.addAdmins ?? []) {
+      // Someone who has never opened the app has no row to mark yet.
+      await ensurePerson(env.DB, id)
+      await setIsAdmin(env.DB, id, true)
+      await writeAudit(env.DB, actorId, 'admin.add', id)
+      await republishHome(env, id)
+    }
+    if (changes.removeAdmin && !isOwner(env, changes.removeAdmin)) {
+      await setIsAdmin(env.DB, changes.removeAdmin, false)
+      await writeAudit(env.DB, actorId, 'admin.remove', changes.removeAdmin)
+      await republishHome(env, changes.removeAdmin)
+    }
+  } finally {
+    // Whatever got through, nobody should be judged on a stale membership.
+    clearReviewerCache()
   }
-  clearReviewerCache()
-  if (changes.removeReviewer) {
-    await kickFromChannel(env, env.REVIEW_CHANNEL_ID, changes.removeReviewer).catch((err) => {
-      if (err?.slackError !== 'not_in_channel') throw err
-    })
-    await writeAudit(env.DB, actorId, 'reviewer.remove', changes.removeReviewer)
-  }
-  if (changes.addAdmin) {
-    // Someone who has never opened the app has no row to mark yet.
-    await ensurePerson(env.DB, changes.addAdmin)
-    await setIsAdmin(env.DB, changes.addAdmin, true)
-    await writeAudit(env.DB, actorId, 'admin.add', changes.addAdmin)
-    await republishHome(env, changes.addAdmin)
-  }
-  if (changes.removeAdmin) {
-    await setIsAdmin(env.DB, changes.removeAdmin, false)
-    await writeAudit(env.DB, actorId, 'admin.remove', changes.removeAdmin)
-    await republishHome(env, changes.removeAdmin)
-  }
+}
+
+// A Remove button inside the roles modal: take the role away, then redraw
+// the modal so the list matches.
+export async function runRoleRemove(
+  env: Env,
+  actorId: string,
+  role: 'reviewer' | 'admin',
+  userId: string,
+  viewId?: string
+): Promise<void> {
+  if (!(await guardAdmin(env, actorId))) return
+  if (!userId) return
+  if (role === 'admin' && isOwner(env, userId)) return
+  await applyRoles(
+    env,
+    actorId,
+    role === 'reviewer' ? { removeReviewer: userId } : { removeAdmin: userId }
+  )
+  if (viewId) await updateView(env, viewId, await adminRolesModal(env))
 }
 
 // --- bans ---
@@ -855,12 +992,40 @@ export function statsHash(md: string): string {
   return h.toString(16)
 }
 
+// Canvas markdown mentions a person as ![](@U123): Slack draws their name,
+// and it stays right when they change it.
+export function reviewerLines(tallies: ReviewerTally[]): string[] {
+  if (tallies.length === 0) return [`- ${M.statsReviewersNone}`]
+  const totals = tallies.reduce(
+    (acc, t) => ({ approved: acc.approved + t.approved, rejected: acc.rejected + t.rejected }),
+    { approved: 0, rejected: 0 }
+  )
+  return [
+    ...tallies.map(
+      (t) =>
+        `- ![](@${t.user_id}) — ${fmt(M.statsReviewerRow, {
+          n: t.total,
+          approved: t.approved,
+          rejected: t.rejected,
+        })}`
+    ),
+    '',
+    `_${fmt(M.statsReviewersTotal, {
+      n: totals.approved + totals.rejected,
+      people: tallies.length,
+      approved: totals.approved,
+      rejected: totals.rejected,
+    })}_`,
+  ]
+}
+
 export async function statsMarkdown(env: Env): Promise<string> {
-  const [counts, optedOut, admins, s] = await Promise.all([
+  const [counts, optedOut, admins, s, tallies] = await Promise.all([
     statusCounts(env.DB),
     countOptedOut(env.DB),
     env.DB.prepare('SELECT COUNT(*) AS n FROM people WHERE is_admin = 1').first<{ n: number }>(),
     allSettings(env.DB),
+    reviewerTallies(env.DB),
   ])
   const senders = await env.DB
     .prepare('SELECT COUNT(DISTINCT sender_id) AS n FROM notes')
@@ -895,6 +1060,10 @@ export async function statsMarkdown(env: Env): Promise<string> {
     bullet(M.numRecipients, recipients?.n ?? 0),
     bullet(M.numOptedOut, optedOut),
     bullet(M.numAdmins, admins?.n ?? 0),
+    '',
+    `## ${M.statsReviewersHeading}`,
+    '',
+    ...reviewerLines(tallies),
     '',
     '## schedule',
     '',
