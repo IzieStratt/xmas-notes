@@ -968,53 +968,6 @@ export async function runSendDm(env: Env, actorId: string, plan: DmPlan): Promis
   await drainDmQueue(env)
 }
 
-// One-off repair: record a DM that already went out before the worker
-// stopped, so it has its review thread and retract button and the group
-// leaves that person out from now on.
-export async function recordSentDm(
-  env: Env,
-  row: {
-    adminId: string
-    recipientId: string
-    mode: 'direct' | 'group'
-    groupKey: string
-    body: string
-    dmChannel: string
-    dmTs: string
-  }
-): Promise<{ ok: boolean; id?: number; note: string }> {
-  await ensureAdminDms(env)
-  const existing = await env.DB.prepare('SELECT id FROM admin_dms WHERE dm_ts = ?1')
-    .bind(row.dmTs)
-    .first<{ id: number }>()
-  if (existing) return { ok: true, id: existing.id, note: 'already recorded' }
-  const line =
-    row.mode === 'direct'
-      ? fmt(M.dmReviewLineDirect, { admin: row.adminId, user: row.recipientId })
-      : fmt(M.dmReviewLineGroup, { admin: row.adminId, user: row.recipientId })
-  const reviewTs = await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text: line })
-  const id = await insertDm(env, {
-    adminId: row.adminId,
-    recipientId: row.recipientId,
-    mode: row.mode,
-    groupKey: row.groupKey,
-    body: row.body,
-    dmChannel: row.dmChannel,
-    dmTs: row.dmTs,
-    reviewTs,
-  })
-  const threadTs = await postMessage(env, {
-    channel: env.REVIEW_CHANNEL_ID,
-    thread_ts: reviewTs,
-    text: fmt(M.dmThreadFrom, { admin: row.adminId }),
-    blocks: threadBlocks(row.adminId, row.body, id),
-  })
-  await env.DB.prepare('UPDATE admin_dms SET thread_ts = ?2 WHERE id = ?1')
-    .bind(id, threadTs)
-    .run()
-  return { ok: true, id, note: 'recorded' }
-}
-
 // --- export ---
 
 // The export message: everyone in the list as mentions, then the same people

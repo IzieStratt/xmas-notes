@@ -10,7 +10,6 @@ import { runCron } from './cron'
 import { handleEvent } from './events'
 import { handleInteractivity } from './interactivity'
 import { getImageUrl } from './images'
-import { recordSentDm } from './senddm'
 import { M } from './messages'
 import { verifySlackSignature } from './verify'
 
@@ -101,31 +100,6 @@ export default {
         status: 302,
         headers: { location: target, 'cache-control': 'no-store' },
       })
-    }
-
-    // Temporary one-off repair endpoint, signed like a Slack request: records
-    // a DM that went out just before the Worker stopped mid-send, so the
-    // review thread exists and a resend leaves that person out.
-    if (request.method === 'POST' && url.pathname === '/internal/record-sent-dm') {
-      const raw = await request.text()
-      if (!(await verifyRequest(request, env, raw))) {
-        return new Response('invalid signature', { status: 401 })
-      }
-      try {
-        const body = JSON.parse(raw)
-        const out = await recordSentDm(env, {
-          adminId: String(body.adminId ?? ''),
-          recipientId: String(body.recipientId ?? ''),
-          mode: body.mode === 'group' ? 'group' : 'direct',
-          groupKey: String(body.groupKey ?? ''),
-          body: String(body.body ?? ''),
-          dmChannel: String(body.dmChannel ?? ''),
-          dmTs: String(body.dmTs ?? ''),
-        })
-        return new Response(JSON.stringify(out), { headers: JSON_HEADERS })
-      } catch (err) {
-        return new Response(`failed: ${String(err)}`, { status: 500 })
-      }
     }
 
     // Slash commands post a plain form, not the JSON payload envelope.
