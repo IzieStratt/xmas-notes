@@ -102,23 +102,6 @@ export default {
       })
     }
 
-    // Temporary signed audit route: launch-critical state for a health check.
-    if (request.method === 'POST' && url.pathname === '/internal/audit-info') {
-      const raw = await request.text()
-      if (!(await verifyRequest(request, env, raw))) {
-        return new Response('invalid signature', { status: 401 })
-      }
-      const statuses = await env.DB.prepare('SELECT status, COUNT(*) AS n FROM notes GROUP BY status').all()
-      const approvedRecipients = await env.DB.prepare("SELECT COUNT(DISTINCT recipient_id) AS n FROM notes WHERE status = 'approved'").first()
-      const scheduledRecipients = await env.DB.prepare("SELECT COUNT(DISTINCT recipient_id) AS n FROM notes WHERE status = 'approved' AND send_at IS NOT NULL").first()
-      const tzCount = await env.DB.prepare('SELECT COUNT(*) AS n FROM user_tz').first()
-      const tzMissing = await env.DB.prepare("SELECT COUNT(DISTINCT n.recipient_id) AS n FROM notes n WHERE n.status = 'approved' AND NOT EXISTS (SELECT 1 FROM user_tz t WHERE t.user_id = n.recipient_id)").first()
-      const tzGroups = await env.DB.prepare('SELECT tz, COUNT(*) AS n FROM user_tz GROUP BY tz ORDER BY n DESC').all()
-      const people = await env.DB.prepare('SELECT SUM(opted_out) AS opted_out, SUM(banned) AS banned FROM people').first()
-      const settings = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('review_close','submissions_open','submissions_close','submissions_paused','allow_anonymous','allow_withdraw','demo_on','last_deploy','milestone_last')").all()
-      return new Response(JSON.stringify({ statuses: statuses.results, approvedRecipients, scheduledRecipients, tzCount, tzMissing, tzGroups: tzGroups.results, people, settings: settings.results }), { headers: JSON_HEADERS })
-    }
-
     // Slash commands post a plain form, not the JSON payload envelope.
     if (request.method === 'POST' && url.pathname === '/slack/commands') {
       const raw = await request.text()
