@@ -280,6 +280,8 @@ export async function countRecipientTotal(
   return row?.n ?? 0
 }
 
+// meow trulle was here :3
+
 export async function listSenderNotes(
   db: D1Database,
   senderId: string,
