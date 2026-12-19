@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { richTextToMarkdown } from '../src/richtext'
+import { markdownToRichText, richTextInputValue, richTextToMarkdown } from '../src/richtext'
 
 const section = (...elements: unknown[]) => ({
   type: 'rich_text',
@@ -124,5 +124,32 @@ describe('richTextToMarkdown', () => {
       )
     )
     expect(md).toBe('hi *friend*, <https://x.y|look>')
+  })
+})
+
+describe('prefilling the composer again', () => {
+  test('one section per line, blank lines stay blank, text round trips', () => {
+    const rt = markdownToRichText('hello\n\n*world*') as any
+    expect(rt.type).toBe('rich_text')
+    expect(rt.elements).toHaveLength(3)
+    expect(rt.elements[1].elements).toEqual([])
+    expect(richTextToMarkdown(rt)).toBe('hello\n\n*world*')
+  })
+
+  test('reads the rich text object Slack submits, bare or under a key', () => {
+    const rich = {
+      type: 'rich_text',
+      elements: [
+        { type: 'rich_text_section', elements: [{ type: 'text', text: 'hi there' }] },
+      ],
+    }
+    expect(richTextInputValue(rich)).toBe('hi there')
+    expect(richTextInputValue({ type: 'rich_text_input', value: rich })).toBe('hi there')
+  })
+
+  test('falls back to a plain string, and never throws on an empty field', () => {
+    expect(richTextInputValue('plain fallback')).toBe('plain fallback')
+    expect(richTextInputValue(undefined)).toBe('')
+    expect(richTextInputValue({ type: 'rich_text_input', value: null })).toBe('')
   })
 })

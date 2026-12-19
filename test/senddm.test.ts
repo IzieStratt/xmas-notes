@@ -7,6 +7,7 @@ import {
   nameList,
   parsePlan,
   planMeta,
+  recipientDm,
   retractedBlocks,
   renderDmBody,
   sendDmModal,
@@ -15,6 +16,7 @@ import {
 } from '../src/senddm'
 import { M, fmt } from '../src/messages'
 import { radio } from '../src/blocks'
+import { richTextToMarkdown } from '../src/richtext'
 
 const plan = (over: Partial<DmPlan> = {}): DmPlan => ({
   mode: 'direct',
@@ -68,6 +70,24 @@ describe('the plan between screens', () => {
     expect(parsePlan(JSON.stringify({ mode: 'group', body: '   ' }))).toBeNull()
     // A group plan without a group still parses: the compose screen chose it.
     expect(parsePlan(JSON.stringify({ mode: 'group', body: 'x' }))?.group).toBeUndefined()
+  })
+})
+
+describe('the message the person receives', () => {
+  test('the message as written, then a small "Sent by" line', () => {
+    const dm = recipientDm('merry christmas', 'U0ADMIN01')
+    expect(dm.blocks[0]).toEqual({
+      type: 'section',
+      text: { type: 'mrkdwn', text: 'merry christmas' },
+    })
+    expect(dm.blocks[1]).toEqual({
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: fmt(M.dmSentBy, { admin: 'U0ADMIN01' }) }],
+    })
+    expect(dm.blocks[1]!.elements[0].text).toBe('Sent by <@U0ADMIN01>')
+    // The notification fallback says who sent it too.
+    expect(dm.text).toContain('merry christmas')
+    expect(dm.text).toContain('Sent by <@U0ADMIN01>')
   })
 })
 
@@ -126,7 +146,10 @@ describe('screens', () => {
     expect(view.blocks.some((b: any) => b.block_id === 'block_dm_group')).toBe(false)
     expect(buttons(view.blocks)).toHaveLength(0)
     const body = view.blocks.find((b: any) => b.block_id === 'block_dm_body')
-    expect(body.element.initial_value).toBe('hi')
+    // Slack's own composer (toolbar and all), not a plain text box.
+    expect(body.element.type).toBe('rich_text_input')
+    expect(body.element.placeholder.text).toBe(M.sendDmMessagePlaceholder)
+    expect(richTextToMarkdown(body.element.initial_value)).toBe('hi')
   })
 
   test('the group compose screen has the group, the already-DMed tick and export', () => {

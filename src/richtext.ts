@@ -85,3 +85,36 @@ export function richTextToMarkdown(value: unknown): string {
   }
   return render(root)
 }
+
+// Markdown (what the app stores) back into the shape a rich_text_input wants
+// for its initial_value, so a reopened compose screen keeps what was typed.
+// Plain text only: formatting is not rebuilt, which keeps the round trip
+// predictable and lossless for the words themselves.
+export function markdownToRichText(md: string): Record<string, unknown> {
+  const sections = md.split('\n').map((line) => ({
+    type: 'rich_text_section',
+    elements: line.length > 0 ? [{ type: 'text', text: line }] : [],
+  }))
+  return { type: 'rich_text', elements: sections }
+}
+
+// Pull readable markdown out of whatever Slack put in a rich text field's
+// state entry. Slack has moved these values between keys across element
+// versions, so read generically: try the entry itself, then every non-type
+// field, then fall back to a plain string.
+export function richTextInputValue(entry: unknown): string {
+  if (typeof entry === 'string') return entry
+  if (!entry || typeof entry !== 'object') return ''
+  const record = entry as Record<string, unknown>
+  const values = Object.entries(record)
+    .filter(([key]) => key !== 'type')
+    .map(([, value]) => value)
+  for (const v of [entry, ...values]) {
+    if (v && typeof v === 'object') {
+      const md = richTextToMarkdown(v)
+      if (md.trim().length > 0) return md
+    }
+  }
+  const text = values.find((v) => typeof v === 'string' && v.trim().length > 0)
+  return typeof text === 'string' ? text : ''
+}

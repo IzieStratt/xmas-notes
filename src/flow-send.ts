@@ -20,7 +20,7 @@ import {
   type Block,
 } from './blocks'
 import { M, fmt } from './messages'
-import { richTextToMarkdown } from './richtext'
+import { richTextInputValue } from './richtext'
 import {
   addReviewDm,
   approveNote,
@@ -191,16 +191,7 @@ function pickUserId(entry: unknown): string {
 
 // The note itself: the first value that converts to readable text.
 function pickBody(entry: unknown): string {
-  const values = contentValues(entry)
-  // rich_text objects can arrive nested under a key or as the entry itself.
-  for (const v of [entry, ...values]) {
-    if (v && typeof v === 'object') {
-      const md = richTextToMarkdown(v)
-      if (md.trim().length > 0) return md
-    }
-  }
-  const text = values.find((v) => typeof v === 'string' && v.trim().length > 0)
-  return typeof text === 'string' ? text : ''
+  return richTextInputValue(entry)
 }
 
 // block_id -> action_id -> which keys Slack actually sent, for debug_log.

@@ -13,8 +13,8 @@ import {
   context,
   input,
   modal,
-  plainTextInput,
   radio,
+  richTextInput,
   section,
   staticSelect,
   usersSelect,
@@ -22,6 +22,7 @@ import {
 } from './blocks'
 import type { Env } from './config'
 import { snippet } from './escape'
+import { markdownToRichText, richTextInputValue } from './richtext'
 import { M, fmt, type MessageKey } from './messages'
 import { ensurePerson } from './people'
 import { writeAudit } from './audit'
@@ -193,6 +194,19 @@ export function threadBlocks(adminId: string, body: string, id: number): Block[]
   ]
 }
 
+// What the person actually receives: the admin's message as written, then a
+// small line saying who sent it.
+export function recipientDm(
+  text: string,
+  adminId: string
+): { text: string; blocks: Block[] } {
+  const sentBy = fmt(M.dmSentBy, { admin: adminId })
+  return {
+    text: `${text}\n${sentBy}`,
+    blocks: [section(text), context(sentBy)],
+  }
+}
+
 // The same message after a retract: the record stays readable, the button is
 // gone, and the bottom line says what happened.
 export function retractedBlocks(adminId: string, body: string): Block[] {
@@ -284,10 +298,12 @@ export function composeView(opts: ComposeOpts): Record<string, unknown> {
       block_id: 'block_dm_body',
       label: M.sendDmMessage,
       hint: opts.mode === 'group' ? M.sendDmMessageHintGroup : M.sendDmMessageHint,
-      element: plainTextInput({
+      element: richTextInput({
         action_id: 'body',
-        multiline: true,
-        initial_value: opts.body ?? '',
+        placeholder: M.sendDmMessagePlaceholder,
+        min_lines: 5,
+        max_lines: 12,
+        initial_value: opts.body ? markdownToRichText(opts.body) : undefined,
       }),
     })
   )
@@ -380,7 +396,7 @@ export async function submitSendDmCompose(
 ): Promise<{ response_action: 'errors'; errors: Record<string, string> } | Record<string, unknown>> {
   if (!(await guardAdmin(env, payload.user.id))) return {}
   const values = payload.view.state?.values ?? {}
-  const body = String(values.block_dm_body?.body?.value ?? '').trim()
+  const body = richTextInputValue(values.block_dm_body?.body).trim()
   const errors: Record<string, string> = {}
   if (!body) errors.block_dm_body = M.errSendDmBody
   else if (body.length > BODY_MAX) errors.block_dm_body = M.errSendDmTooLong
@@ -497,7 +513,7 @@ async function insertDm(
 async function sendOne(env: Env, adminId: string, plan: DmPlan, userId: string): Promise<void> {
   const text = renderDmBody(plan.body, await varsFor(env, userId))
   const dmChannel = await openDm(env, userId)
-  const dmTs = await sendChat(env, { channel: dmChannel, text })
+  const dmTs = await sendChat(env, { channel: dmChannel, ...recipientDm(text, adminId) })
 
   const line =
     plan.mode === 'direct'
@@ -581,7 +597,7 @@ export async function runSendDmExport(env: Env, actorId: string, payload: any): 
     (o: { value: string }) => o.value === 'yes'
   )
   const ids = await groupRecipients(env, group, again)
-  const body = String(values.block_dm_body?.body?.value ?? '')
+  const body = richTextInputValue(values.block_dm_body?.body)
 
   const text =
     ids.length === 0

@@ -114,6 +114,7 @@ export function richTextInput(opts: {
   placeholder?: string
   min_lines?: number
   max_lines?: number
+  initial_value?: unknown
 }): Block {
   const el: Block = {
     type: 'rich_text_input',
@@ -122,6 +123,7 @@ export function richTextInput(opts: {
   if (opts.placeholder) el.placeholder = { type: 'plain_text', text: opts.placeholder, emoji: true }
   if (opts.min_lines) el.min_lines = opts.min_lines
   if (opts.max_lines) el.max_lines = opts.max_lines
+  if (opts.initial_value !== undefined) el.initial_value = opts.initial_value
   return el
 }
 
