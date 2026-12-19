@@ -9,7 +9,8 @@ import { M, fmt } from './messages'
 import { listSenderNotes, oldestPendingCard, statusCounts, type Note } from './notes'
 import { countOptedOut, ensurePerson, type Person } from './people'
 import { previewText } from './render'
-import { isAdmin } from './roles'
+import { canReview, isAdmin } from './roles'
+import { reviewerHomeBlocks } from './reviewers'
 import { allSettings, isOn, parseAllowList } from './settings'
 import { publishHome } from './slack'
 import { permalink } from './digest'
@@ -171,6 +172,7 @@ async function adminPage(env: Env): Promise<Block[]> {
     actions(
       ...reviewButton,
       button({ action_id: 'admin_numbers', text: M.adminNumbers }),
+      button({ action_id: 'reviewer_leaderboard', text: M.leaderboardButton }),
       button({ action_id: 'admin_stats_canvas', text: M.statsCanvasButton })
     ),
     actions(
@@ -255,6 +257,12 @@ export async function homeBlocks(
     } else {
       blocks.push(context(gate.reason))
     }
+  }
+
+  // Reviewers (and admins) get their queue and standing above their own
+  // notes. A failed member lookup only hides this corner, never the page.
+  if (await canReview(env, person).catch(() => false)) {
+    blocks.push(...(await reviewerHomeBlocks(env, userId, Date.now()).catch(() => [])))
   }
 
   blocks.push(divider(), header(M.homeYourNotes))

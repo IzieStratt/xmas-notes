@@ -22,15 +22,19 @@ const REVIEWER_TTL_MS = 60_000
 let listCache: { at: number; ids: string[] } | null = null
 const REVIEWER_LIST_TTL_MS = 60_000
 
+// The review channel's live membership. Bots (this app included) are still
+// in here: callers that show names filter them out.
+let membersCache: { at: number; ids: string[] } | null = null
+
 export function clearReviewerCache(): void {
   reviewerCache.clear()
   listCache = null
+  membersCache = null
 }
 
-// Everyone who can review: the live channel membership plus every admin.
-export async function listReviewers(env: Env, db: D1Database): Promise<string[]> {
-  if (listCache && Date.now() - listCache.at < REVIEWER_LIST_TTL_MS) return listCache.ids
-  const ids = new Set<string>()
+export async function reviewChannelMembers(env: Env): Promise<string[]> {
+  if (membersCache && Date.now() - membersCache.at < REVIEWER_LIST_TTL_MS) return membersCache.ids
+  const ids: string[] = []
   let cursor = ''
   do {
     const data = await apiGet(env, 'conversations.members', {
@@ -38,9 +42,17 @@ export async function listReviewers(env: Env, db: D1Database): Promise<string[]>
       limit: 200,
       cursor: cursor || undefined,
     })
-    for (const id of (data.members as string[] | undefined) ?? []) ids.add(id)
+    for (const id of (data.members as string[] | undefined) ?? []) ids.push(id)
     cursor = data.response_metadata?.next_cursor || ''
   } while (cursor)
+  membersCache = { at: Date.now(), ids }
+  return ids
+}
+
+// Everyone who can review: the live channel membership plus every admin.
+export async function listReviewers(env: Env, db: D1Database): Promise<string[]> {
+  if (listCache && Date.now() - listCache.at < REVIEWER_LIST_TTL_MS) return listCache.ids
+  const ids = new Set<string>(await reviewChannelMembers(env))
   const admins = await db
     .prepare('SELECT user_id FROM people WHERE is_admin = 1')
     .all<{ user_id: string }>()

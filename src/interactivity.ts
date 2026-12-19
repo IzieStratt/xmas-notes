@@ -22,6 +22,7 @@ import {
   runStatsCanvas,
   runDemoRemove,
   runDemoToggle,
+  runRoleRemove,
   runUnban,
   submitAdminBans,
   submitAdminDemo,
@@ -63,7 +64,8 @@ import {
 import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
 import { ensurePerson, setHomeTab } from './people'
-import { isAdmin } from './roles'
+import { canReview, isAdmin } from './roles'
+import { leaderboardModal } from './reviewers'
 import { openView, postEphemeral, updateView } from './slack'
 
 const log = (what: string, err: unknown) => console.error(what, String(err))
@@ -136,6 +138,12 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
   if (actionId.startsWith('admin_demo_advance')) {
     return runDemoAdvance(env, actor, Number(action.value) || 1, payload.view?.id)
   }
+  if (actionId.startsWith('admin_role_remove_reviewer')) {
+    return runRoleRemove(env, actor, 'reviewer', action.value, payload.view?.id)
+  }
+  if (actionId.startsWith('admin_role_remove_admin')) {
+    return runRoleRemove(env, actor, 'admin', action.value, payload.view?.id)
+  }
   if (actionId.startsWith('admin_demo_remove')) {
     return runDemoRemove(env, actor, action.value, payload.view?.id)
   }
@@ -202,6 +210,11 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openView(env, actor, await adminRolesModal(env), trigger)
     case 'admin_bans':
       return openView(env, actor, await adminBansModal(env), trigger)
+    case 'reviewer_leaderboard': {
+      const { person } = await ensurePerson(env.DB, actor)
+      if (!(await canReview(env, person))) return
+      return openView(env, actor, await leaderboardModal(env, actor), trigger)
+    }
     case 'admin_opted_out':
       return openView(env, actor, await adminOptedOutModal(env), trigger)
     case 'admin_audit':

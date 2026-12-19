@@ -54,6 +54,8 @@ export function button(opts: {
   style?: 'primary' | 'danger'
   value?: string
   url?: string
+  // Slack's own "are you sure?" dialog, shown before the click is sent.
+  confirm?: { title: string; text: string; confirm: string; deny: string }
 }): Block {
   const el: Block = {
     type: 'button',
@@ -63,6 +65,15 @@ export function button(opts: {
   if (opts.style) el.style = opts.style
   if (opts.value !== undefined) el.value = opts.value
   if (opts.url) el.url = opts.url
+  if (opts.confirm) {
+    el.confirm = {
+      title: { type: 'plain_text', text: opts.confirm.title },
+      text: { type: 'mrkdwn', text: opts.confirm.text },
+      confirm: { type: 'plain_text', text: opts.confirm.confirm },
+      deny: { type: 'plain_text', text: opts.confirm.deny },
+      style: opts.style === 'danger' ? 'danger' : 'primary',
+    }
+  }
   return el
 }
 

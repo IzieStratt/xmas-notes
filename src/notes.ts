@@ -527,3 +527,44 @@ export async function statusCounts(db: D1Database): Promise<Record<string, numbe
   for (const row of rows.results ?? []) out[row.status] = row.n
   return out
 }
+
+// Who reviewed what. Only human decisions count: demo auto-approvals are
+// signed 'demo', and a ban's sweep of someone's notes is signed by the admin
+// but was never a review. An approved note keeps its reviewer when it is
+// later sent, withdrawn or cancelled by an opt-out, so those still count as
+// that reviewer's approval.
+export interface ReviewerTally {
+  user_id: string
+  approved: number
+  rejected: number
+  total: number
+  last_at: string | null
+}
+
+export async function reviewerTallies(db: D1Database): Promise<ReviewerTally[]> {
+  const rows = await db
+    .prepare(
+      `SELECT reviewed_by AS user_id,
+         SUM(CASE WHEN status = 'rejected' THEN 0 ELSE 1 END) AS approved,
+         SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
+         COUNT(*) AS total,
+         MAX(reviewed_at) AS last_at
+       FROM notes
+       WHERE reviewed_by IS NOT NULL AND reviewed_by != 'demo'
+         AND NOT (status = 'rejected' AND reject_reason = 'banned')
+       GROUP BY reviewed_by
+       ORDER BY total DESC, last_at DESC`
+    )
+    .all<ReviewerTally>()
+  return rows.results ?? []
+}
+
+// The review queue at a glance: how many are waiting and since when.
+export async function pendingSummary(
+  db: D1Database
+): Promise<{ n: number; oldest: string | null }> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM notes WHERE status = 'pending'")
+    .first<{ n: number; oldest: string | null }>()
+  return { n: row?.n ?? 0, oldest: row?.oldest ?? null }
+}
