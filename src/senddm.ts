@@ -978,47 +978,6 @@ export function fixBrokenDmBody(body: string, recipientId: string): string {
     .replace(/\{user\.slack\}/g, `<@${recipientId}>`)
 }
 
-// Retract a broken DM and send the corrected copy in its place, keeping the
-// admin_dms record and the review-channel thread in step with what the person
-// now has (so the Retract button removes the new message, and the thread
-// shows the updated text).
-export async function resendBrokenDm(
-  env: Env,
-  recipientId: string
-): Promise<{ ok: boolean; id?: number; note: string }> {
-  await ensureAdminDms(env)
-  const row = await env.DB.prepare(
-    'SELECT * FROM admin_dms WHERE recipient_id = ?1 AND retracted_at IS NULL ORDER BY id DESC LIMIT 1'
-  )
-    .bind(recipientId)
-    .first<AdminDmRow>()
-  if (!row) return { ok: false, note: 'no active dm record' }
-  const rendered = fixBrokenDmBody(row.body, recipientId)
-  if (rendered === row.body) return { ok: false, note: 'nothing to fix' }
-
-  try {
-    await deleteMessage(env, row.dm_channel, row.dm_ts)
-  } catch (err) {
-    console.error('old dm delete failed', String(err))
-  }
-  const dmTs = await postMessage(env, {
-    channel: row.dm_channel,
-    ...recipientDm(rendered, row.admin_id),
-  })
-  await env.DB.prepare('UPDATE admin_dms SET body = ?2, dm_ts = ?3 WHERE id = ?1')
-    .bind(row.id, rendered, dmTs)
-    .run()
-  if (row.thread_ts) {
-    const text = `${fmt(M.dmThreadFrom, { admin: row.admin_id })}\n${quoteForThread(rendered)}\n_${M.dmResentNote}_`
-    await updateMessage(env, row.review_channel, row.thread_ts, {
-      text,
-      blocks: threadBlocks(row.admin_id, rendered, row.id, M.dmResentNote),
-    }).catch((err) => console.error('dm resend thread update failed', String(err)))
-  }
-  await writeAudit(env.DB, row.admin_id, 'dm.resend', recipientId, 'mention fixed')
-  return { ok: true, id: row.id, note: 'resent' }
-}
-
 // --- export ---
 
 // The export message: everyone in the list as mentions, then the same people
