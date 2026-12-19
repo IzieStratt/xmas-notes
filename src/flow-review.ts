@@ -82,8 +82,11 @@ export async function editCard(env: Env, note: Note, blocks: Block[]): Promise<v
     const channel = note.review_channel ?? env.REVIEW_CHANNEL_ID
     if (note.review_redacted === 1) {
       // Never put the card itself in the channel here: the recipient reads it.
+      const status = reviewStatus(note)
       await updateMessage(env, channel, note.review_ts, {
-        text: fmt(M.reviewDmNotice, { status: reviewStatus(note) }),
+        text: note.reviewer_id
+          ? fmt(M.reviewRequestedNotice, { reviewer: note.reviewer_id, status })
+          : fmt(M.reviewDmNotice, { status }),
       })
     } else {
       await updateMessage(env, channel, note.review_ts, { text, blocks })

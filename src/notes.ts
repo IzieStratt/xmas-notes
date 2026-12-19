@@ -38,6 +38,9 @@ export interface Note {
   demo: number
   // 1 when the note came from a bulk upload: the uploader cannot review it.
   bulk: number
+  // Who the sender asked to review it (admins and reviewers only). Missing on
+  // a database that predates migration 0016.
+  reviewer_id?: string | null
 }
 
 // Caps count only pending, approved and sent.
@@ -76,6 +79,30 @@ export async function insertNote(
     )
     .run()
   return result.meta.last_row_id as number
+}
+
+// Records the requested reviewer. If migration 0016 never ran (the deploy
+// token cannot always migrate), the column is added here and the write retried.
+export async function setRequestedReviewer(
+  db: D1Database,
+  id: number,
+  reviewerId: string
+): Promise<void> {
+  const write = () =>
+    db.prepare('UPDATE notes SET reviewer_id = ?2 WHERE id = ?1').bind(id, reviewerId).run()
+  try {
+    await write()
+  } catch (err) {
+    if (!/no such column/i.test(String(err))) throw err
+    await db
+      .prepare('ALTER TABLE notes ADD COLUMN reviewer_id TEXT')
+      .run()
+      .catch((e) => {
+        // A parallel request may have added it first.
+        if (!/duplicate column/i.test(String(e))) throw e
+      })
+    await write()
+  }
 }
 
 export async function setSenderTs(db: D1Database, id: number, ts: string): Promise<void> {

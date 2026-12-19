@@ -115,6 +115,9 @@ const DRAFTS = {
   writeModalTitle: 'Write a note',
   recipientLabel: 'To',
   recipientPlaceholder: 'Their name or @mention',
+  reviewerPickLabel: 'Who reviews it?',
+  reviewerPickHint: 'Optional. Pick yourself or another reviewer, not the person it is for. Leave it empty for the usual review.',
+  reviewerPickPlaceholder: 'A reviewer or admin',
   bodyLabel: 'Your note',
   bodyPlaceholder: 'Up to 2000 characters. Formatting like *bold* and links works.',
   imageLabel: 'Images',
@@ -133,6 +136,8 @@ const DRAFTS = {
   errSenderBanned: "You can't send notes right now.",
   errSenderOptedOut: "You're opted out, so you can't send notes. Opt back in first.",
   errSelf: "You can't write a note to yourself.",
+  errReviewerIsRecipient: "The person it's for can't review it. Pick someone else, or yourself.",
+  errReviewerNotReviewer: 'Only admins and reviewers can review notes. Pick one of them, or yourself.',
   errRecipientNotFound: "I couldn't find that person in this workspace.",
   errRecipientOptedOut: '{recipient} has opted out of xmas notes.',
   errEmpty: 'Your note is empty.',
@@ -160,6 +165,9 @@ const DRAFTS = {
   reviewRequest: '<@{sender}> wants to send a note to <@{recipient}>',
   reviewDmNotice:
     ':mailbox_with_mail: a note addressed to a reviewer was DM\'d to the other reviewers for review · {status}',
+  reviewRequestedNotice:
+    ':mailbox_with_mail: a note is waiting for <@{reviewer}> to review it (the sender asked for them) · {status}',
+  cardRequestedReviewer: 'The sender asked <@{reviewer}> to review this one.',
   reviewDmFallback:
     'no other reviewers are available, so this one is in the channel as usual.',
   reviewRequestAnon: '<@{sender}> wants to send an anon note to <@{recipient}>',
