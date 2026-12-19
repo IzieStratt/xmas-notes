@@ -104,7 +104,12 @@ export default {
 
     // Slash commands post a plain form, not the JSON payload envelope.
     if (request.method === 'POST' && url.pathname === '/slack/commands') {
+      const declared = Number(request.headers.get('content-length') ?? '0')
+      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        return new Response('payload too large', { status: 413 })
+      }
       const raw = await request.text()
+      if (raw.length > MAX_BODY_BYTES) return new Response('payload too large', { status: 413 })
       if (!(await verifyRequest(request, env, raw))) {
         return new Response('invalid signature', { status: 401 })
       }

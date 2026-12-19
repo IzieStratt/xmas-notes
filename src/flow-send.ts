@@ -30,6 +30,7 @@ import {
   getNote,
   insertNote,
   setReviewRedacted,
+  clearRequestedReviewer,
   setRequestedReviewer,
   setReviewTs,
   setSendAt,
@@ -480,7 +481,7 @@ export async function submitWrite(
   // and a line in the public demo channel.
   if (await inDemo(env, sender)) {
     ctx.waitUntil(
-      postDemoApproval(env, noteId, userId, recipientId as string, body).catch((err) =>
+      postDemoApproval(env, noteId, userId, recipientId as string, body, anon).catch((err) =>
         console.error('demo approval failed', String(err))
       )
     )
@@ -527,7 +528,8 @@ async function postDemoApproval(
   noteId: number,
   senderId: string,
   recipientId: string,
-  body: string
+  body: string,
+  anonymous: boolean
 ): Promise<void> {
   await approveNote(env.DB, noteId, 'demo')
 
@@ -543,7 +545,7 @@ async function postDemoApproval(
 
   await demoLog(
     env,
-    fmt(M.demoLogSent, {
+    fmt(anonymous ? M.demoLogSentAnon : M.demoLogSent, {
       sender: senderId,
       recipient: recipientId,
       body: escapeBody(snippet(body, 500)),
@@ -647,11 +649,11 @@ async function postReviewByDm(env: Env, note: Note): Promise<void> {
 async function postToRequestedReviewer(env: Env, note: Note): Promise<boolean> {
   const reviewerId = note.reviewer_id as string
   // Picked when the note was written; check again in case the reviewer was
-  // removed since (the cron can repost a card much later).
+  // removed since (the cron can repost a card much later). A sender who
+  // picked themselves is checked too: if they are no longer a reviewer they
+  // could not click the card.
   if (reviewerId === note.recipient_id) return false
-  if (reviewerId !== note.sender_id && !(await reviewsNotes(env, reviewerId).catch(() => false))) {
-    return false
-  }
+  if (!(await reviewsNotes(env, reviewerId).catch(() => false))) return false
 
   const info = await cardInfoFor(env, note)
   const blocks = pendingCard(note, info)
@@ -681,6 +683,8 @@ async function postToRequestedReviewer(env: Env, note: Note): Promise<boolean> {
     // tracked and the cron does not post a second one.
     console.error('requested reviewer notice failed', String(err))
     await setReviewTs(env.DB, note.id, dm, ts)
+    // The DM is the card now: it must be edited as a card, not as a line.
+    await setReviewRedacted(env.DB, note.id, false).catch(() => {})
   }
   await refreshDigest(env)
   return true
@@ -690,9 +694,15 @@ async function postToRequestedReviewer(env: Env, note: Note): Promise<boolean> {
 // by the cron without senting its "on its way" DM twice.
 export async function postCardToReview(env: Env, note: Note): Promise<void> {
   // The sender asked for one reviewer: only they get the card.
-  if (note.reviewer_id && (await postToRequestedReviewer(env, note))) {
-    await republishHome(env, note.sender_id)
-    return
+  if (note.reviewer_id) {
+    if (await postToRequestedReviewer(env, note)) {
+      await republishHome(env, note.sender_id)
+      return
+    }
+    // Falling back to the usual route: forget the request, or every later
+    // card edit would name (and ping) someone who never had the card.
+    await clearRequestedReviewer(env.DB, note.id)
+    note = { ...note, reviewer_id: null }
   }
 
   // If the recipient can review, the card must not go in the channel. A

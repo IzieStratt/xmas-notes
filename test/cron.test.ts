@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, setSystemTime } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
-import { deliverAll, scheduleChristmas, warmTimezones } from '../src/cron'
+import { deliverAll, revealSentFeedNotes, scheduleChristmas, warmTimezones } from '../src/cron'
 import { LAST_MIDNIGHT_MS } from '../src/time'
 import { M } from '../src/messages'
 
@@ -53,6 +53,7 @@ function setup() {
   let ts = 100
   const tzMap: Record<string, string> = {}
   const failUsers = new Set<string>()
+  const failMethods = new Set<string>()
   const realFetch = globalThis.fetch
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input)
@@ -63,7 +64,9 @@ function setup() {
       : Object.fromEntries(new URL(url).searchParams)
     calls.push({ method, body, url })
     let data: any = { ok: true }
-    if (method === 'users.info') {
+    if (failMethods.has(method)) {
+      data = { ok: false, error: 'cannot_dm_bot' }
+    } else if (method === 'users.info') {
       const user = body.user
       if (failUsers.has(user)) data = { ok: false, error: 'ratelimited' }
       else data = { ok: true, user: { id: user, tz: tzMap[user] ?? 'UTC' } }
@@ -85,7 +88,7 @@ function setup() {
     HELP_CHANNEL_ID: 'C_HELP',
     DEMO_CHANNEL_ID: 'C_DEMO',
   } as any
-  return { sqlite, env, calls, tzMap, failUsers, restore: () => (globalThis.fetch = realFetch) }
+  return { sqlite, env, calls, tzMap, failUsers, failMethods, restore: () => (globalThis.fetch = realFetch) }
 }
 
 function addNote(
@@ -210,7 +213,13 @@ describe('Christmas scheduling across timezones', () => {
       expect(posts).toHaveLength(1)
       expect(posts[0]!.body.channel).toBe('D-RLON')
       expect(posts[0]!.body.text).toBe(M.deliveryFallback)
-      // Feed line revealed in the help channel, one edit.
+      // The feed line waits for the reveal step, so the DMs go first.
+      expect(h.calls.find((c) => c.method === 'chat.update')).toBeUndefined()
+      await revealSentFeedNotes(h.env, new Date('2026-12-25T00:00:00Z'), { left: 10 })
+      // Revealed in the help channel, one edit, and not again next run.
+      await revealSentFeedNotes(h.env, new Date('2026-12-25T00:01:00Z'), { left: 10 })
+      expect(h.calls.filter((c) => c.method === 'chat.update')).toHaveLength(1)
+      expect(note(h.sqlite, lon1).feed_ts).toBeNull()
       const feedEdit = h.calls.find((c) => c.method === 'chat.update')
       expect(feedEdit?.body.channel).toBe('C_HELP')
       expect(feedEdit?.body.ts).toBe('FEEDLON')
@@ -273,6 +282,60 @@ describe('Christmas scheduling across timezones', () => {
       expect(posts).toHaveLength(5)
       // Each person got exactly one DM.
       expect(new Set(posts.map((p) => p.body.channel)).size).toBe(5)
+    } finally {
+      h.restore()
+    }
+  })
+
+  test('accounts whose timezone lookup always fails do not stall warming for everyone else', async () => {
+    const h = setup()
+    try {
+      for (const r of ['RA1', 'RA2', 'RA3', 'RA4']) {
+        h.failUsers.add(r)
+        addNote(h.sqlite, { sender: 'S1', recipient: r })
+      }
+      // Sorted last by id, so a fixed order would never reach it.
+      addNote(h.sqlite, { sender: 'S1', recipient: 'RZZ' })
+      for (let i = 0; i < 25; i++) await warmTimezones(h.env, new Date(), { left: 4 })
+      const row = h.sqlite.query("SELECT tz FROM user_tz WHERE user_id = 'RZZ'").get() as any
+      expect(row?.tz).toBe('UTC')
+    } finally {
+      h.restore()
+    }
+  })
+
+  test('scheduling caps live timezone lookups so the deliveries keep their budget', async () => {
+    const h = setup()
+    try {
+      for (let i = 0; i < 20; i++) addNote(h.sqlite, { sender: 'S1', recipient: `RMISS${i}` })
+      const budget = { left: 36 }
+      await scheduleChristmas(h.env, new Date('2026-12-25T00:00:00Z'), budget)
+      const lookups = h.calls.filter((c) => c.method === 'users.info').length
+      expect(lookups).toBeLessThanOrEqual(6)
+      expect(budget.left).toBe(36 - lookups)
+      // The ones looked up are scheduled; the rest wait for the next run.
+      const scheduled = (h.sqlite.query('SELECT COUNT(*) AS n FROM notes WHERE send_at IS NOT NULL').get() as any).n
+      expect(scheduled).toBe(lookups)
+    } finally {
+      h.restore()
+    }
+  })
+
+  test('a real note claimed while the demo clock runs behind is not due again at once', async () => {
+    const h = setup()
+    try {
+      const now = new Date('2026-12-25T01:00:00Z')
+      setSystemTime(now)
+      h.sqlite.exec(
+        `INSERT OR REPLACE INTO settings (key, value) VALUES ('demo_on', '1'), ('demo_now', '2026-12-20T00:00:00.000Z'), ('demo_set_at', '${now.toISOString()}')`
+      )
+      const id = addNote(h.sqlite, { sender: 'S1', recipient: 'RGONE', sendAt: '2026-12-25T00:00:00.000Z' })
+      // Opening the DM fails: the note backs off on the real clock.
+      h.failMethods.add('conversations.open')
+      // runCron hands deliverAll the demo clock as its "now".
+      await deliverAll(h.env, new Date('2026-12-20T00:00:00Z'), { left: 10 })
+      expect(note(h.sqlite, id).status).toBe('approved')
+      expect(Date.parse(note(h.sqlite, id).send_at)).toBeGreaterThan(now.getTime())
     } finally {
       h.restore()
     }

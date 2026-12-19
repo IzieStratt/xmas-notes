@@ -28,15 +28,20 @@ export async function postFeedNote(env: Env, note: Note): Promise<void> {
 }
 
 // Delivery day: the line now names both ends.
-export async function revealFeedNote(env: Env, note: Note): Promise<void> {
-  if (!env.HELP_CHANNEL_ID || !guard(note)) return
+// True when there is nothing left to do: revealed, or the line is gone for
+// good (deleted by hand). False only for a failure worth retrying.
+export async function revealFeedNote(env: Env, note: Note): Promise<boolean> {
+  if (!env.HELP_CHANNEL_ID || !guard(note)) return true
   try {
     const text = note.anonymous
       ? fmt(M.feedAnonRevealed, { recipient: note.recipient_id })
       : fmt(M.feedRevealed, { sender: note.sender_id, recipient: note.recipient_id })
     await updateMessage(env, env.HELP_CHANNEL_ID, note.feed_ts as string, { text })
+    return true
   } catch (err) {
     console.error('feed reveal failed', String(err))
+    const code = (err as { slackError?: string }).slackError ?? ''
+    return ['message_not_found', 'cant_update_message', 'channel_not_found', 'is_archived'].includes(code)
   }
 }
 

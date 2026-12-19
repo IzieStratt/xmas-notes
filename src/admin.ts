@@ -604,13 +604,15 @@ async function runBan(env: Env, actorId: string, target: string, reason: string)
 
   // Their pending and approved notes become rejected / banned; the sender is
   // the banned person, so the one ban DM below is how the sender is told.
+  // Banned first: a note submitted while the sweep runs is refused at the
+  // gate instead of slipping in behind it.
+  await setBanned(env.DB, target, actorId, reason)
   const active = await listSenderActiveNotes(env.DB, target)
   for (const note of active) {
     await rejectNote(env.DB, note.id, { by: actorId, reason: 'banned' })
     // An approved note already has a help-channel line: it is not going out.
     await dropFeedNote(env, note)
   }
-  await setBanned(env.DB, target, actorId, reason)
 
   await deleteImagesForNotes(env, active.map((n) => n.id)).catch((err) =>
     console.error('banned image cleanup failed', String(err))
@@ -807,6 +809,11 @@ export async function submitAdminMailbox(
   if (!(await guardAdmin(env, payload.user.id))) return {}
   const target: string | undefined = payload.view.state.values?.block_mailbox_user?.user?.selected_user
   if (!target) return {}
+  // Your own mailbox lists notes written to you, previews included: that is
+  // the surprise every other screen keeps from a recipient.
+  if (target === payload.user.id) {
+    return { response_action: 'errors', errors: { block_mailbox_user: M.errMailboxSelf } }
+  }
   return { response_action: 'update', view: await mailboxView(env, target) }
 }
 
