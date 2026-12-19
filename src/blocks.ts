@@ -164,6 +164,25 @@ export function radio(opts: {
   }
 }
 
+// Pick one option from a fixed list (the DM groups).
+export function staticSelect(opts: {
+  action_id: string
+  options: { text: string; value: string }[]
+  initial?: string
+}): Block {
+  const options = opts.options.map((o) => ({
+    text: { type: 'plain_text', text: o.text, emoji: true },
+    value: o.value,
+  }))
+  const initial = opts.initial ? options.find((o) => o.value === opts.initial) : undefined
+  return {
+    type: 'static_select',
+    action_id: opts.action_id,
+    options,
+    ...(initial ? { initial_option: initial } : {}),
+  }
+}
+
 // Several on/off switches in one block: one tick per setting instead of one
 // radio pair each, which halves the height of a settings modal.
 export function checkboxes(opts: {

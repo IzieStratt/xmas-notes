@@ -49,6 +49,14 @@ import {
 } from './bulk'
 import { allSettings } from './settings'
 import { openImagesModal } from './flow-images'
+import {
+  runDmRetract,
+  runSendDmExport,
+  sendDmModal,
+  submitSendDmCompose,
+  submitSendDmConfirm,
+  submitSendDmMode,
+} from './senddm'
 import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
 import { ensurePerson, setHomeTab } from './people'
@@ -157,6 +165,12 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return runThanks(env, actor, String(action.value ?? ''))
     case 'note_images':
       return openImagesModal(env, actor, String(action.value ?? ''), trigger)
+    case 'admin_send_dm':
+      return openView(env, actor, sendDmModal(), trigger)
+    case 'admin_dm_export':
+      return runSendDmExport(env, actor, payload)
+    case 'admin_dm_retract':
+      return runDmRetract(env, actor, Number(action.value), payload.channel?.id)
     case 'admin_stats_canvas':
       return runStatsCanvas(env, actor)
     case 'review_approve':
@@ -228,6 +242,12 @@ async function dispatchView(
     case 'admin_settings_permissions':
     case 'admin_settings_limits':
       return submitAdminSettings(env, payload, ctx)
+    case 'admin_send_dm':
+      return submitSendDmMode(env, payload)
+    case 'admin_send_dm_compose':
+      return submitSendDmCompose(env, payload)
+    case 'admin_send_dm_confirm':
+      return submitSendDmConfirm(env, payload, ctx)
     case 'admin_mailbox':
       return submitAdminMailbox(env, payload)
     case 'admin_erase_all':

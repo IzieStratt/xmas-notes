@@ -58,6 +58,7 @@ As you can also see in the screenshots, there is an image of a message in the pu
 - There is one hardcoded 'super admin'. In this case, its me (@macaroni).
 - Admins can schedule, change permissions, edit limits.
 - They can also set roles, set bans, audit the system, check mail boxes and check up on the [stats canvas](https://hackclub.enterprise.slack.com/docs/T0266FRGM/F0CRZBDT4U8).
+- **Send DM**: an admin-only flow that messages one person, or a preset group (currently "got a christmas note but never sent one", with a tick to also include people already DMed about that group, and an Export list button that dumps the ids into your own DM). The message supports Slack markdown, and in a group `{user.name}` / `{user.slack}` fill in per person (the confirm screen shows how the first one reads). Nothing sends until a confirm screen says "are you sure?". Every DM is logged as a thread in the review channel ("@admin sent a direct/group DM to @user", with "From @admin:" and the message called out in the thread), and each thread has a Retract button that deletes the DM from that person's DMs and rewrites the record with RETRACTED DM at the bottom.
 
 > [!CAUTION]
 > if using yourself, the 'Erase ALL' does actually erase all notes, you cannot reverse this!
