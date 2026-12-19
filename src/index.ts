@@ -10,7 +10,6 @@ import { runCron } from './cron'
 import { handleEvent } from './events'
 import { handleInteractivity } from './interactivity'
 import { getImageUrl } from './images'
-import { listOptedOut } from './people'
 import { M } from './messages'
 import { verifySlackSignature } from './verify'
 
@@ -101,30 +100,6 @@ export default {
         status: 302,
         headers: { location: target, 'cache-control': 'no-store' },
       })
-    }
-
-    // Temporary signed diagnostic route: who opted out and the notes they had.
-    if (request.method === 'POST' && url.pathname === '/internal/optout-info') {
-      const raw = await request.text()
-      if (!(await verifyRequest(request, env, raw))) {
-        return new Response('invalid signature', { status: 401 })
-      }
-      const opted = await listOptedOut(env.DB)
-      const out = []
-      for (const p of opted) {
-        const notes = await env.DB.prepare(
-          'SELECT id, sender_id, status, reject_reason, reject_detail, review_ts, sender_ts, created_at FROM notes WHERE recipient_id = ?1 ORDER BY id'
-        )
-          .bind(p.user_id)
-          .all()
-        const sent = await env.DB.prepare(
-          'SELECT id, recipient_id, status, reject_reason, reject_detail, created_at FROM notes WHERE sender_id = ?1 ORDER BY id'
-        )
-          .bind(p.user_id)
-          .all()
-        out.push({ userId: p.user_id, opted_out_at: p.opted_out_at, notes: notes.results, sentByThem: sent.results })
-      }
-      return new Response(JSON.stringify({ optedOut: out, optedOutCount: await env.DB.prepare('SELECT COUNT(*) AS n FROM people WHERE opted_out = 1').first() }), { headers: JSON_HEADERS })
     }
 
     // Slash commands post a plain form, not the JSON payload envelope.
