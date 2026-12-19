@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  FIRST_MIDNIGHT_MS,
+  LAST_MIDNIGHT_MS,
   localMidnightUTC,
   withdrawDeadline,
 } from '../src/time'
@@ -32,5 +34,45 @@ describe('localMidnightUTC', () => {
     expect(localMidnightUTC('2026-12-25', 'Not/AZone').toISOString()).toBe(
       '2026-12-25T00:00:00.000Z'
     )
+  })
+})
+
+describe('localMidnightUTC across every IANA timezone', () => {
+  test('lands on 25 December 00:00:00 local time everywhere', () => {
+    const zones = Intl.supportedValuesOf('timeZone')
+    expect(zones.length).toBeGreaterThan(300)
+    const dtfCache = new Map<string, Intl.DateTimeFormat>()
+    for (const tz of zones) {
+      let dtf = dtfCache.get(tz)
+      if (!dtf) {
+        dtf = new Intl.DateTimeFormat('en-US', {
+          timeZone: tz,
+          hourCycle: 'h23',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+        dtfCache.set(tz, dtf)
+      }
+      const at = localMidnightUTC('2026-12-25', tz)
+      const parts = Object.fromEntries(dtf.formatToParts(at).map((p) => [p.type, p.value]))
+      expect([tz, parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second]).toEqual([
+        tz,
+        '2026',
+        '12',
+        '25',
+        '00',
+        '00',
+        '00',
+      ])
+    }
+  })
+
+  test('the earliest and latest midnights match the delivery window bounds', () => {
+    expect(localMidnightUTC('2026-12-25', 'Pacific/Kiritimati').getTime()).toBe(FIRST_MIDNIGHT_MS)
+    expect(localMidnightUTC('2026-12-25', 'Etc/GMT+12').getTime()).toBe(LAST_MIDNIGHT_MS)
   })
 })

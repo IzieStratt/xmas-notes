@@ -32,13 +32,23 @@ import { imageUrlsForNotes, pruneImages } from './images'
 import { allSettings, clearSettingsCache, getIsoSetting, setSettings } from './settings'
 import { addPin, editCanvas, openDm, postMessage } from './slack'
 import { drainDmQueue } from './senddm'
-import { userTzOrNull } from './users'
+import { cachedUserTz, userTzOrNull } from './users'
+
+// Everything a cron invocation can spend on Slack fetches adds up against
+// Workers Free's 50-subrequest cap. The steps that can fan out work through
+// this shared budget so a busy midnight cannot starve the one after it.
+export interface CronBudget {
+  left: number
+}
 
 // The admin DM queue goes out a few people per tick (see senddm.ts): a big
 // group cannot finish inside one invocation's subrequest budget, so the
 // leftovers are drained here every minute.
-async function drainDmQueueStep(env: Env): Promise<void> {
-  await drainDmQueue(env, { budget: 42, maxMs: 15_000 })
+async function drainDmQueueStep(env: Env, _now: Date, budget: CronBudget): Promise<void> {
+  const take = Math.max(0, Math.min(20, budget.left))
+  if (take < 4) return
+  budget.left -= take
+  await drainDmQueue(env, { budget: take, maxMs: 12_000 })
 }
 
 export async function runCron(env: Env): Promise<void> {
@@ -51,10 +61,12 @@ export async function runCron(env: Env): Promise<void> {
   // Housekeeping compares against real timestamps (created_at, sent_at), so
   // it stays on the real clock whatever the demo says.
   const real = new Date()
-  const steps: [string, (env: Env, now: Date) => Promise<void>, Date][] = [
+  const budget: CronBudget = { left: 36 }
+  const steps: [string, (env: Env, now: Date, budget: CronBudget) => Promise<void>, Date][] = [
     ['up', announceUp, real],
     ['repair', repairMissingCards, real],
     ['hold', holdClosedReviews, now],
+    ['tz', warmTimezones, real],
     ['schedule', scheduleChristmas, now],
     ['deliver', deliverAll, now],
     ['blank', blankOldBodies, real],
@@ -65,7 +77,7 @@ export async function runCron(env: Env): Promise<void> {
   ]
   for (const [name, fn, at] of steps) {
     try {
-      await fn(env, at)
+      await fn(env, at, budget)
     } catch (err) {
       console.error(`cron ${name} failed`, String(err))
     }
@@ -144,7 +156,9 @@ async function holdClosedReviews(env: Env, now: Date): Promise<void> {
   if ((await demoState(env)).on) return
   const closeAt = await getIsoSetting(env.DB, 'review_close')
   if (!closeAt || now < closeAt) return
-  const pending = await listPendingHeldNotes(env.DB)
+  // Held in small batches across ticks so one close-night crowd cannot burn
+  // the whole invocation's subrequest budget halfway through the notices.
+  const pending = (await listPendingHeldNotes(env.DB)).slice(0, 10)
   if (pending.length === 0) return
 
   for (const note of pending) await holdNote(env.DB, note.id)
@@ -158,6 +172,8 @@ async function holdClosedReviews(env: Env, now: Date): Promise<void> {
   // failed DM or card edit must not cost everyone after it theirs.
   for (const [sender, count] of bySender) {
     try {
+      const senderPerson = await getPerson(env.DB, sender)
+      if (senderPerson?.opted_out) continue
       const dmChannel = await openDm(env, sender)
       const text = count === 1 ? M.heldOne : fmt(M.heldN, { n: count })
       await postMessage(env, { channel: dmChannel, text })
@@ -182,7 +198,41 @@ async function holdClosedReviews(env: Env, now: Date): Promise<void> {
 // midnight, all at the same time. Nothing is staggered any more: everyone's
 // notes land together, in one go. ---
 
-async function scheduleChristmas(env: Env, now: Date): Promise<void> {
+// Warm the timezone cache for everyone with an approved note a few people per
+// tick, days before the deadline. By the time 25 December starts anywhere,
+// scheduleChristmas reads a D1 row instead of calling users.info.
+const TZ_WARM_PER_TICK = 4
+
+export async function warmTimezones(env: Env, _now: Date, budget: CronBudget): Promise<void> {
+  try {
+    await env.DB.prepare(
+      'CREATE TABLE IF NOT EXISTS user_tz (user_id TEXT PRIMARY KEY, tz TEXT NOT NULL, at TEXT NOT NULL)'
+    ).run()
+  } catch (err) {
+    console.error('tz table ensure failed', String(err))
+    return
+  }
+  const limit = Math.min(TZ_WARM_PER_TICK, budget.left)
+  if (limit <= 0) return
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT n.recipient_id AS id FROM notes n
+     WHERE n.status = 'approved' AND n.demo = 0
+       AND NOT EXISTS (SELECT 1 FROM user_tz t WHERE t.user_id = n.recipient_id)
+     ORDER BY n.recipient_id LIMIT ?1`
+  )
+    .bind(limit)
+    .all<{ id: string }>()
+  for (const row of rows.results ?? []) {
+    budget.left -= 1
+    await userTzOrNull(env, row.id)
+  }
+}
+
+export async function scheduleChristmas(
+  env: Env,
+  now: Date,
+  budget: CronBudget = { left: 16 }
+): Promise<void> {
   // Demo wants it now, not on 25 December.
   const demo = await demoState(env)
 
@@ -219,7 +269,14 @@ async function scheduleChristmas(env: Env, now: Date): Promise<void> {
 
   for (const row of rows.results ?? []) {
     const recipientId = row.recipient_id
-    const tz = await userTzOrNull(env, recipientId)
+    // Cached timezone first (no subrequest). Only spend budget on a live
+    // lookup when the cache missed, and let the next tick pick up the rest.
+    let tz = await cachedUserTz(env, recipientId)
+    if (tz === null) {
+      if (budget.left <= 0) continue
+      budget.left -= 1
+      tz = await userTzOrNull(env, recipientId)
+    }
     // The lookup failed: guessing UTC could deliver hours before their
     // midnight, so wait for the next run. Once it is 25 December everywhere
     // the timezone no longer matters and nothing is left waiting on it.
@@ -240,7 +297,11 @@ async function scheduleChristmas(env: Env, now: Date): Promise<void> {
 
 // --- the delivery: one person, one message, every note at once ---
 
-async function deliverAll(env: Env, now: Date): Promise<void> {
+export async function deliverAll(
+  env: Env,
+  now: Date,
+  budget: CronBudget = { left: 36 }
+): Promise<void> {
   // Demo notes are judged on the rehearsal clock, everything else on real
   // time, so a demo running ahead cannot release a real note early.
   const realNow = new Date()
@@ -251,6 +312,7 @@ async function deliverAll(env: Env, now: Date): Promise<void> {
     realNow.toISOString(),
     demoNow.toISOString()
   )
+  let didOne = false
 
   for (const recipientId of recipients) {
     const claimed: number[] = []
@@ -262,6 +324,20 @@ async function deliverAll(env: Env, now: Date): Promise<void> {
         demoNow.toISOString()
       )
       if (due.length === 0) continue
+
+      // How many Slack fetches this person will cost: openDm, one post per
+      // message chunk, and one help-channel reveal edit per note that has a
+      // feed line. Stop before going over this tick's budget: the remaining
+      // recipients stay due and go out on the next minute's run.
+      const planned = buildDeliveryMessages(due)
+      const revealCount = due.filter((n) => n.feed_ts !== null && n.feed_ts !== undefined).length
+      const cost = 1 + planned.length + revealCount
+      if (budget.left < cost) {
+        if (didOne) break
+        // A single heavy recipient still has to go out: let it borrow.
+        budget.left = cost
+      }
+      budget.left -= cost
 
       // Claim each note before sending it: an overlapping run cannot claim the
       // same row, so the same note is never delivered twice.
@@ -302,6 +378,7 @@ async function deliverAll(env: Env, now: Date): Promise<void> {
       if (demo.on) {
         await demoLog(env, fmt(M.demoLogRelease, { recipient: recipientId, n: notes.length }))
       }
+      didOne = true
     } catch (err) {
       // Only what actually landed is marked sent, so the next run picks up
       // exactly the rest - but not every minute: an undeliverable recipient

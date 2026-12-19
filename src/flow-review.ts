@@ -28,7 +28,7 @@ import {
   retractToPending,
   type Note,
 } from './notes'
-import { ensurePerson } from './people'
+import { ensurePerson, getPerson } from './people'
 import { chunkText, renderBody } from './render'
 import { canReview } from './roles'
 import { openDm, openView, postEphemeral, postMessage, updateMessage } from './slack'
@@ -122,8 +122,10 @@ export async function runApprove(env: Env, actorId: string, noteId: number): Pro
     console.error('approved card failed', String(err))
   }
 
-  // The sender is told, in the right thread, with no reviewer named.
-  if (fresh.sender_ts) {
+  // The sender is told, in the right thread, with no reviewer named -
+  // unless they opted out, which means no DMs from the bot at all.
+  const senderPerson = await getPerson(env.DB, fresh.sender_id)
+  if (fresh.sender_ts && !senderPerson?.opted_out) {
     try {
       const dmChannel = await openDm(env, fresh.sender_id)
       const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
@@ -234,8 +236,10 @@ async function runReject(
     console.error('rejected image cleanup failed', String(err))
   )
 
-  // Sender DM, reason only, no note copy, in the right thread.
-  if (note.sender_ts) {
+  // Sender DM, reason only, no note copy, in the right thread - skipped
+  // when they opted out (opted out means no DMs from us).
+  const senderPerson = await getPerson(env.DB, note.sender_id)
+  if (note.sender_ts && !senderPerson?.opted_out) {
     try {
       const dmChannel = await openDm(env, note.sender_id)
       const recipientName = await userDisplayMrkdwn(env, note.recipient_id)

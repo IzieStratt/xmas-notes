@@ -84,7 +84,62 @@ export async function userDisplayPlain(env: Env, userId: string): Promise<string
   return name.startsWith('<@') ? M.personFallback : name
 }
 
-// Timezone from users.info (tz), fallback UTC.
+// Timezone from users.info (tz), fallback UTC. Resolved timezones are also
+// cached in D1 (`user_tz`) so the Christmas scheduler does not need a
+// users.info lookup per recipient on every cron tick.
+const TZ_TTL_MS = 24 * 60 * 60 * 1000
+const TZ_DDL =
+  'CREATE TABLE IF NOT EXISTS user_tz (user_id TEXT PRIMARY KEY, tz TEXT NOT NULL, at TEXT NOT NULL)'
+
+export async function cachedUserTz(env: Env, userId: string): Promise<string | null> {
+  try {
+    const row = await env.DB.prepare('SELECT tz FROM user_tz WHERE user_id = ?1')
+      .bind(userId)
+      .first<{ tz: string }>()
+    return row?.tz ?? null
+  } catch {
+    return null
+  }
+}
+
+async function ensureTzTable(env: Env): Promise<void> {
+  try {
+    await env.DB.prepare(TZ_DDL).run()
+  } catch {
+    // Read-only DB or a transient failure: the caller falls back to users.info.
+  }
+}
+
+async function readTzRow(
+  env: Env,
+  userId: string
+): Promise<{ tz: string; at: string } | null> {
+  try {
+    return await env.DB.prepare('SELECT tz, at FROM user_tz WHERE user_id = ?1')
+      .bind(userId)
+      .first<{ tz: string; at: string }>()
+  } catch {
+    await ensureTzTable(env)
+    return null
+  }
+}
+
+async function writeTzRow(env: Env, userId: string, tz: string): Promise<void> {
+  const write = () =>
+    env.DB.prepare(
+      `INSERT INTO user_tz (user_id, tz, at) VALUES (?1, ?2, ?3)
+       ON CONFLICT(user_id) DO UPDATE SET tz = excluded.tz, at = excluded.at`
+    )
+      .bind(userId, tz, new Date().toISOString())
+      .run()
+  try {
+    await write()
+  } catch {
+    await ensureTzTable(env)
+    await write().catch(() => {})
+  }
+}
+
 export async function userTz(env: Env, userId: string): Promise<string> {
   return (await userTzOrNull(env, userId)) ?? 'UTC'
 }
@@ -92,12 +147,17 @@ export async function userTz(env: Env, userId: string): Promise<string> {
 // The same, but a lookup that failed says so (null) instead of passing for
 // UTC. The delivery schedule needs the difference: a rate-limited users.info
 // read as UTC would hand someone in New York their notes five hours early.
+// A stale cached value is better than nothing when Slack is unreachable.
 export async function userTzOrNull(env: Env, userId: string): Promise<string | null> {
+  const cached = await readTzRow(env, userId)
+  if (cached && Date.now() - Date.parse(cached.at) < TZ_TTL_MS) return cached.tz
   try {
     const user = await slackUser(env, userId)
-    return user?.tz || 'UTC'
+    const tz = user?.tz || 'UTC'
+    await writeTzRow(env, userId, tz)
+    return tz
   } catch {
-    return null
+    return cached?.tz ?? null
   }
 }
 

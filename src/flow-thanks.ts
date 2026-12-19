@@ -5,6 +5,7 @@
 import type { Env } from './config'
 import { M } from './messages'
 import { claimThanks, getNote } from './notes'
+import { getPerson } from './people'
 import { openDm, postMessage } from './slack'
 
 export async function runThanks(env: Env, actorId: string, value: string): Promise<void> {
@@ -26,6 +27,9 @@ export async function runThanks(env: Env, actorId: string, value: string): Promi
 
   for (const sender of senders) {
     try {
+      // Opted out means no DMs from the bot, thank-yous included.
+      const senderPerson = await getPerson(env.DB, sender)
+      if (senderPerson?.opted_out) continue
       const dm = await openDm(env, sender)
       await postMessage(env, { channel: dm, text: M.thanksReceived })
     } catch (err) {
