@@ -51,9 +51,11 @@ import {
 import { allSettings } from './settings'
 import { openImagesModal } from './flow-images'
 import {
+  adminDmEditModal,
   runDmRetract,
   runSendDmExport,
   sendDmModal,
+  submitAdminDmEdit,
   submitSendDmCompose,
   submitSendDmConfirm,
   submitSendDmMode,
@@ -172,6 +174,8 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return runSendDmExport(env, actor, payload)
     case 'admin_dm_retract':
       return runDmRetract(env, actor, Number(action.value), payload.channel?.id)
+    case 'admin_dm_edit':
+      return openView(env, actor, await adminDmEditModal(env, Number(action.value)), trigger)
     case 'admin_stats_canvas':
       return runStatsCanvas(env, actor)
     case 'review_approve':
@@ -251,6 +255,8 @@ async function dispatchView(
       return submitSendDmCompose(env, payload)
     case 'admin_send_dm_confirm':
       return submitSendDmConfirm(env, payload, ctx)
+    case 'admin_dm_edit':
+      return submitAdminDmEdit(env, payload)
     case 'admin_mailbox':
       return submitAdminMailbox(env, payload)
     case 'admin_erase_all':

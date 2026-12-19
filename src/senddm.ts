@@ -254,9 +254,9 @@ function quoteForThread(body: string): string {
     .join('\n')
 }
 
-// "From @admin:" plus the message called out underneath, and the button that
-// takes it back. `note` adds a small italic line under the quote (used when
-// the message was resent after a fix).
+// "From @admin:" plus the message called out underneath, the button that
+// takes it back, and the button that edits it in place. `note` adds a small
+// italic line under the quote (used when a message was resent or edited).
 export function threadBlocks(adminId: string, body: string, id: number, note?: string): Block[] {
   const head = `${fmt(M.dmThreadFrom, { admin: adminId })}\n${quoteForThread(body)}`
   return [
@@ -266,6 +266,11 @@ export function threadBlocks(adminId: string, body: string, id: number, note?: s
         action_id: 'admin_dm_retract',
         text: M.btnRetract,
         style: 'danger',
+        value: String(id),
+      }),
+      button({
+        action_id: 'admin_dm_edit',
+        text: M.btnEditDm,
         value: String(id),
       })
     ),
@@ -976,6 +981,79 @@ export function fixBrokenDmBody(body: string, recipientId: string): string {
   return body
     .replace(/\(user\.slack\}/g, `<@${recipientId}>`)
     .replace(/\{user\.slack\}/g, `<@${recipientId}>`)
+}
+
+// --- editing a sent DM in place ---
+//
+// chat.update rewrites the existing DM message (same ts, same bubble) so the
+// recipient is not pinged again. The stored record and the review thread are
+// updated to match, and the Retract button keeps pointing at the same ts.
+
+export async function adminDmEditModal(
+  env: Env,
+  id: number
+): Promise<Record<string, unknown>> {
+  await ensureAdminDms(env)
+  const row = await getDm(env.DB, id)
+  const body = row && !row.retracted_at ? row.body : ''
+  return modal({
+    callback_id: 'admin_dm_edit',
+    title: M.dmEditModalTitle,
+    submit: M.dmEditSubmit,
+    close: M.cancel,
+    private_metadata: String(id),
+    blocks: [
+      input({
+        block_id: 'block_dm_edit',
+        label: M.sendDmMessage,
+        hint: M.sendDmEditHint,
+        element: richTextInput({
+          action_id: 'body',
+          placeholder: M.sendDmMessagePlaceholder,
+          min_lines: 5,
+          max_lines: 12,
+          initial_value: body ? markdownToRichText(body) : undefined,
+        }),
+      }),
+    ],
+  })
+}
+
+export async function submitAdminDmEdit(
+  env: Env,
+  payload: any
+): Promise<{ response_action: 'errors'; errors: Record<string, string> } | Record<string, never>> {
+  if (!(await guardAdmin(env, payload.user.id))) return {}
+  await ensureAdminDms(env)
+  const id = Number(payload.view?.private_metadata)
+  const row = await getDm(env.DB, id)
+  if (!row || row.retracted_at) {
+    return { response_action: 'errors', errors: { block_dm_edit: M.errDmEditGone } }
+  }
+  let body = richTextInputValue(payload.view?.state?.values?.block_dm_edit?.body).trim()
+  const errors: Record<string, string> = {}
+  if (!body) errors.block_dm_edit = M.errSendDmBody
+  else if (body.length > BODY_MAX) errors.block_dm_edit = M.errSendDmTooLong
+  else if (/(?<!\{)user\.(name|slack)\}/.test(body)) {
+    errors.block_dm_edit = M.errSendDmPlaceholderTypo
+  }
+  if (Object.keys(errors).length > 0) return { response_action: 'errors', errors }
+
+  if (/\{user\.(name|slack)\}/.test(body)) {
+    body = renderDmBody(body, await varsFor(env, row.recipient_id))
+  }
+  await updateMessage(env, row.dm_channel, row.dm_ts, recipientDm(body, row.admin_id))
+  await env.DB.prepare('UPDATE admin_dms SET body = ?2 WHERE id = ?1')
+    .bind(id, body)
+    .run()
+  if (row.thread_ts) {
+    await updateMessage(env, row.review_channel, row.thread_ts, {
+      text: `${fmt(M.dmThreadFrom, { admin: row.admin_id })}\n${quoteForThread(body)}\n_${M.dmEditedNote}_`,
+      blocks: threadBlocks(row.admin_id, body, id, M.dmEditedNote),
+    }).catch((err) => console.error('dm edit thread update failed', String(err)))
+  }
+  await writeAudit(env.DB, payload.user.id, 'dm.edit', row.recipient_id, '')
+  return {}
 }
 
 // --- export ---

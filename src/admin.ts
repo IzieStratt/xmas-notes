@@ -763,6 +763,7 @@ const AUDIT_ACTIONS: Record<string, string> = {
   'mailbox.clear': M.auditMailboxClear,
   'dm.send': M.auditDmSend,
   'dm.retract': M.auditDmRetract,
+  'dm.edit': M.auditDmEdit,
 }
 
 export async function adminAuditModal(env: Env): Promise<Record<string, unknown>> {

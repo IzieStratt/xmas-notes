@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import {
   BODY_MAX,
+  adminDmEditModal,
   composeView,
   confirmBlocks,
   drainDmQueue,
@@ -19,6 +20,7 @@ import {
   renderDmBody,
   runSendDm,
   sendDmModal,
+  submitAdminDmEdit,
   submitSendDmCompose,
   threadBlocks,
   type DmPlan,
@@ -715,5 +717,135 @@ describe('fixing a mistyped placeholder', () => {
     expect(btn.value).toBe('7')
     const plain = threadBlocks('U0ADMIN01', 'new body', 7)
     expect(plain[0]!.text.text as string).not.toContain('_')
+  })
+})
+
+describe('editing a sent DM in place', () => {
+  const setup = () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run(`CREATE TABLE people (
+      user_id TEXT PRIMARY KEY,
+      first_seen TEXT NOT NULL DEFAULT '',
+      opted_out INTEGER NOT NULL DEFAULT 0,
+      opted_out_at TEXT,
+      banned INTEGER NOT NULL DEFAULT 0,
+      banned_at TEXT,
+      banned_by TEXT,
+      banned_reason TEXT,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      home_tab TEXT NOT NULL DEFAULT 'notes',
+      demo INTEGER NOT NULL DEFAULT 0,
+      demo_by TEXT,
+      demo_at TEXT
+    )`)
+    sqlite.run(`CREATE TABLE audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target TEXT,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    )`)
+    sqlite.run(`CREATE TABLE admin_dms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      admin_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'direct',
+      group_key TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      dm_channel TEXT NOT NULL,
+      dm_ts TEXT NOT NULL,
+      review_channel TEXT NOT NULL,
+      review_ts TEXT NOT NULL,
+      thread_ts TEXT NOT NULL DEFAULT '',
+      retracted_at TEXT,
+      created_at TEXT NOT NULL
+    )`)
+    sqlite
+      .prepare(
+        `INSERT INTO admin_dms (admin_id, recipient_id, mode, body, dm_channel, dm_ts, review_channel, review_ts, thread_ts, created_at)
+         VALUES ('UADMIN', 'U1', 'group', 'old text', 'DU1', '111.1', 'C1', '222.1', '333.1', 't')`
+      )
+      .run()
+    const env = { DB: d1Shim(sqlite), OWNER_ID: 'UADMIN', SLACK_BOT_TOKEN: 'x', REVIEW_CHANNEL_ID: 'C1' } as any
+    const updates: any[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input)
+      if (url.endsWith('/chat.update')) updates.push(JSON.parse(String(init.body)))
+      return new Response(JSON.stringify({ ok: true, ts: '111.1' }), { status: 200 })
+    }) as any
+    return { sqlite, env, updates, restore: () => { globalThis.fetch = realFetch } }
+  }
+
+  const editPayload = (text: string) => ({
+    user: { id: 'UADMIN' },
+    view: {
+      private_metadata: '1',
+      state: {
+        values: {
+          block_dm_edit: {
+            body: {
+              type: 'rich_text',
+              elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text }] }],
+            },
+          },
+        },
+      },
+    },
+  })
+
+  test('the edit modal prefills the current message in Slack\'s composer', async () => {
+    const h = setup()
+    try {
+      const view: any = await adminDmEditModal(h.env, 1)
+      expect(view.callback_id).toBe('admin_dm_edit')
+      expect(view.title.text).toBe(M.dmEditModalTitle)
+      const body = view.blocks.find((b: any) => b.block_id === 'block_dm_edit')
+      expect(body.element.type).toBe('rich_text_input')
+      expect(richTextToMarkdown(body.element.initial_value)).toBe('old text')
+    } finally {
+      h.restore()
+    }
+  })
+
+  test('saving updates the DM in place (chat.update, same ts) and the review thread', async () => {
+    const h = setup()
+    try {
+      const out = await submitAdminDmEdit(h.env, editPayload('new text'))
+      expect(out).toEqual({})
+      const dmUpdate = h.updates.find((u) => u.channel === 'DU1')
+      const threadUpdate = h.updates.find((u) => u.channel === 'C1')
+      expect(dmUpdate.ts).toBe('111.1')
+      expect(dmUpdate.blocks[0].text.text).toBe('new text')
+      expect(dmUpdate.blocks[1].elements[0].text).toBe('Sent by <@UADMIN>')
+      expect(threadUpdate.ts).toBe('333.1')
+      expect(threadUpdate.blocks[0].text.text).toContain('> new text')
+      expect(threadUpdate.blocks[0].text.text).toContain(M.dmEditedNote)
+      const row = h.sqlite.query('SELECT body, dm_ts FROM admin_dms WHERE id = 1').get() as any
+      expect(row.body).toBe('new text')
+      expect(row.dm_ts).toBe('111.1')
+      const audit = h.sqlite.query("SELECT action FROM audit WHERE action = 'dm.edit'").get() as any
+      expect(audit.action).toBe('dm.edit')
+    } finally {
+      h.restore()
+    }
+  })
+
+  test('empty text is refused and a retracted DM cannot be edited', async () => {
+    const h = setup()
+    try {
+      const empty = await submitAdminDmEdit(h.env, editPayload('   '))
+      expect(empty).toEqual({ response_action: 'errors', errors: { block_dm_edit: M.errSendDmBody } })
+      h.sqlite.prepare("UPDATE admin_dms SET retracted_at = 'now' WHERE id = 1").run()
+      const gone = await submitAdminDmEdit(h.env, editPayload('new text'))
+      expect(gone).toEqual({
+        response_action: 'errors',
+        errors: { block_dm_edit: M.errDmEditGone },
+      })
+      expect(h.updates).toHaveLength(0)
+    } finally {
+      h.restore()
+    }
   })
 })

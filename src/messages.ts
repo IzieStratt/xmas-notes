@@ -175,6 +175,7 @@ const DRAFTS = {
   // --- verdicts on the card ---
   cardApproved: 'Approved by <@{reviewer}>. Queued for their local midnight on 25 December.',
   btnRetract: 'Retract',
+  btnEditDm: 'Edit DM',
   retractModalTitle: 'Retract approval',
   retractReasonLabel: 'Why is it going back?',
   retractReasonPlaceholder: 'Short reason',
@@ -374,12 +375,18 @@ const DRAFTS = {
   dmThreadFrom: 'From <@{admin}>:',
   dmResentNote: 'Updated: resent with the mention fixed.',
   dmSentBy: 'Sent by <@{admin}>',
+  dmEditedNote: 'Edited: DM updated in place.',
+  dmEditModalTitle: 'Edit DM',
+  dmEditSubmit: 'Save',
+  sendDmEditHint: 'Slack markdown works: *bold*, _italic_ and links.',
+  errDmEditGone: "This DM can't be edited any more.",
   dmRetracted: 'RETRACTED DM',
   dmRetractDone: 'Retracted. Deleted from their DMs.',
   dmRetractAlready: 'That one is already retracted.',
   dmRetractFailed: "Couldn't delete it from their DMs - it may already be gone.",
   auditDmSend: 'sent a DM to',
   auditDmRetract: 'retracted a DM to',
+  auditDmEdit: 'edited a DM to',
 
   // --- admin settings modal ---
   settingsModalTitle: 'Settings',
