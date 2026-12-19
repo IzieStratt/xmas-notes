@@ -24,7 +24,7 @@ import type { Env } from './config'
 import { snippet } from './escape'
 import { markdownToRichText, richTextInputValue } from './richtext'
 import { M, fmt, type MessageKey } from './messages'
-import { ensurePerson } from './people'
+import { ensurePerson, getPerson } from './people'
 import { writeAudit } from './audit'
 import { isAdmin } from './roles'
 import {
@@ -49,6 +49,14 @@ const SECTION_BUDGET = 2600
 // chat.postMessage is rate limited; a group send fans out two messages per
 // person, so a few at a time (with a 429 wait) beats one big burst.
 const SEND_CONCURRENCY = 3
+
+// Opting out is absolute: no DM ever reaches someone who opted out, admin or
+// not. It is checked when compose is submitted and again right before each
+// message goes out, so opting out mid-flow is honoured too.
+export async function hasOptedOut(env: Env, userId: string): Promise<boolean> {
+  const person = await getPerson(env.DB, userId)
+  return person?.opted_out === 1
+}
 
 async function guardAdmin(env: Env, actorId: string): Promise<boolean> {
   const { person } = await ensurePerson(env.DB, actorId)
@@ -466,6 +474,9 @@ export async function submitSendDmCompose(
   if ('block_dm_target' in values) {
     const target: string | undefined = values.block_dm_target?.target?.selected_user
     if (!target) errors.block_dm_target = M.errSendDmTarget
+    else if (await hasOptedOut(env, target)) {
+      errors.block_dm_target = fmt(M.errSendDmOptedOut, { name: `<@${target}>` })
+    }
     plan = { mode: 'direct', target, again: false, body }
   } else {
     const group =
@@ -575,9 +586,18 @@ async function insertDm(
   return result.meta.last_row_id as number
 }
 
+export type SendOutcome = 'sent' | 'opted_out'
+
 // One person: their DM first (so a review-channel failure never costs them
 // the message), then the record, then the thread that carries the button.
-async function sendOne(env: Env, adminId: string, plan: DmPlan, userId: string): Promise<void> {
+// An opted-out person gets nothing at all: no DM, no record, no thread.
+async function sendOne(
+  env: Env,
+  adminId: string,
+  plan: DmPlan,
+  userId: string
+): Promise<SendOutcome> {
+  if (await hasOptedOut(env, userId)) return 'opted_out'
   const text = renderDmBody(plan.body, await varsFor(env, userId))
   const dmChannel = await openDm(env, userId)
   const dmTs = await sendChat(env, { channel: dmChannel, ...recipientDm(text, adminId) })
@@ -608,6 +628,7 @@ async function sendOne(env: Env, adminId: string, plan: DmPlan, userId: string):
   await env.DB.prepare('UPDATE admin_dms SET thread_ts = ?2 WHERE id = ?1')
     .bind(id, threadTs)
     .run()
+  return 'sent'
 }
 
 export async function runSendDm(env: Env, actorId: string, plan: DmPlan): Promise<void> {
@@ -620,15 +641,14 @@ export async function runSendDm(env: Env, actorId: string, plan: DmPlan): Promis
   }
 
   const results = await mapLimit(ids, SEND_CONCURRENCY, (id) =>
-    sendOne(env, actorId, plan, id)
-      .then(() => true)
-      .catch((err) => {
-        console.error('send dm to one person failed', String(err))
-        return false
-      })
+    sendOne(env, actorId, plan, id).catch((err): SendOutcome | 'failed' => {
+      console.error('send dm to one person failed', String(err))
+      return 'failed'
+    })
   )
-  const sent = results.filter(Boolean).length
-  const failed = ids.length - sent
+  const sent = results.filter((r) => r === 'sent').length
+  const skipped = results.filter((r) => r === 'opted_out').length
+  const failed = results.filter((r) => r === 'failed').length
 
   await writeAudit(
     env.DB,
@@ -638,12 +658,19 @@ export async function runSendDm(env: Env, actorId: string, plan: DmPlan): Promis
     String(sent)
   )
 
-  const text =
-    failed > 0
-      ? fmt(M.sendDmDonePartial, { n: sent, failed })
-      : plan.mode === 'direct'
-        ? fmt(M.sendDmDoneDirect, { name: `<@${ids[0]}>` })
-        : fmt(M.sendDmDoneGroup, { n: sent })
+  let text: string
+  if (sent === 0 && failed === 0 && skipped > 0) {
+    text = fmt(M.sendDmOptedOut, { n: skipped })
+  } else {
+    const base =
+      failed > 0
+        ? fmt(M.sendDmDonePartial, { n: sent, failed })
+        : plan.mode === 'direct'
+          ? fmt(M.sendDmDoneDirect, { name: `<@${ids[0]}>` })
+          : fmt(M.sendDmDoneGroup, { n: sent })
+    text =
+      skipped > 0 ? `${base}\n${fmt(M.sendDmDoneOptedOut, { n: skipped })}` : base
+  }
   const dm = await openDm(env, actorId)
   await postMessage(env, { channel: dm, text }).catch((err) =>
     console.error('send dm summary failed', String(err))

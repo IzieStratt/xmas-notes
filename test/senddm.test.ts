@@ -14,7 +14,9 @@ import {
   recipientDm,
   retractedBlocks,
   renderDmBody,
+  runSendDm,
   sendDmModal,
+  submitSendDmCompose,
   threadBlocks,
   type DmPlan,
 } from '../src/senddm'
@@ -274,6 +276,9 @@ function d1Shim(sqlite: Database): any {
         async all() {
           return { results: sqlite.query(sql).all(...(params as any[])) }
         },
+        async first() {
+          return sqlite.query(sql).get(...(params as any[])) ?? null
+        },
         async run() {
           sqlite.query(sql).run(...(params as any[]))
           return { meta: {} }
@@ -376,6 +381,97 @@ describe('who the group includes', () => {
   test('an unknown group key matches nobody', async () => {
     const { env } = setup()
     expect(await groupRecipients(env, 'nonsense', true)).toEqual([])
+  })
+})
+
+describe('opting out stops DMs, even from an admin', () => {
+  const setup = () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run(`CREATE TABLE people (
+      user_id TEXT PRIMARY KEY,
+      first_seen TEXT NOT NULL DEFAULT '',
+      opted_out INTEGER NOT NULL DEFAULT 0,
+      opted_out_at TEXT,
+      banned INTEGER NOT NULL DEFAULT 0,
+      banned_at TEXT,
+      banned_by TEXT,
+      banned_reason TEXT,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      home_tab TEXT NOT NULL DEFAULT 'notes',
+      demo INTEGER NOT NULL DEFAULT 0,
+      demo_by TEXT,
+      demo_at TEXT
+    )`)
+    sqlite.run(`CREATE TABLE audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target TEXT,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    )`)
+    sqlite
+      .prepare('INSERT INTO people (user_id, opted_out) VALUES (?, 1)')
+      .run('UOPT')
+    const env = {
+      DB: d1Shim(sqlite),
+      OWNER_ID: 'UADMIN',
+      SLACK_BOT_TOKEN: 'x',
+      REVIEW_CHANNEL_ID: 'C1',
+    } as any
+    return { sqlite, env }
+  }
+
+  const composePayload = (target: string) => ({
+    user: { id: 'UADMIN' },
+    view: {
+      state: {
+        values: {
+          block_dm_target: { target: { selected_user: target } },
+          block_dm_body: {
+            body: {
+              type: 'rich_text',
+              elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'hi' }] }],
+            },
+          },
+        },
+      },
+    },
+  })
+
+  test('the compose screen refuses an opted-out person', async () => {
+    const { env } = setup()
+    const out = await submitSendDmCompose(env, composePayload('UOPT'))
+    expect(out.response_action).toBe('errors')
+    expect((out as any).errors.block_dm_target).toBe(
+      fmt(M.errSendDmOptedOut, { name: '<@UOPT>' })
+    )
+  })
+
+  test('even a direct send from the owner sends nothing to someone opted out', async () => {
+    const { env } = setup()
+    const calls: { url: string; body: any }[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input)
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null })
+      const data = url.endsWith('/conversations.open')
+        ? { ok: true, channel: { id: 'DADMIN' } }
+        : { ok: true, ts: '1' }
+      return new Response(JSON.stringify(data), { status: 200 })
+    }) as any
+    try {
+      await runSendDm(env, 'UADMIN', plan({ mode: 'direct', target: 'UOPT' }))
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    // No thread, no review post, no DM to UOPT: only the admin summary.
+    const posts = calls.filter((c) => c.url.endsWith('/chat.postMessage'))
+    expect(posts).toHaveLength(1)
+    expect(posts[0]!.body.channel).toBe('DADMIN')
+    expect(posts[0]!.body.text).toBe(fmt(M.sendDmOptedOut, { n: 1 }))
+    const opens = calls.filter((c) => c.url.endsWith('/conversations.open'))
+    expect(opens.map((c) => c.body.users[0])).toEqual(['UADMIN'])
   })
 })
 
