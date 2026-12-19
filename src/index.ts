@@ -102,25 +102,6 @@ export default {
       })
     }
 
-    // Temporary signed diagnostic route: one person's row and their notes.
-    if (request.method === 'POST' && url.pathname === '/internal/user-info') {
-      const raw = await request.text()
-      if (!(await verifyRequest(request, env, raw))) {
-        return new Response('invalid signature', { status: 401 })
-      }
-      const b = JSON.parse(raw)
-      const uid = String(b.userId ?? '')
-      const person = await env.DB.prepare('SELECT * FROM people WHERE user_id = ?1').bind(uid).first()
-      const incoming = await env.DB.prepare(
-        'SELECT id, sender_id, recipient_id, status, reject_reason, reject_detail, review_ts, sender_ts, send_at, created_at FROM notes WHERE recipient_id = ?1 ORDER BY id'
-      ).bind(uid).all()
-      const outgoing = await env.DB.prepare(
-        'SELECT id, sender_id, recipient_id, status, reject_reason, reject_detail, review_ts, sender_ts, send_at, created_at FROM notes WHERE sender_id = ?1 ORDER BY id'
-      ).bind(uid).all()
-      const settings = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('allow_withdraw','submissions_open','submissions_paused','review_close','allow_anonymous')").all()
-      return new Response(JSON.stringify({ person, incoming: incoming.results, outgoing: outgoing.results, settings: settings.results }), { headers: JSON_HEADERS })
-    }
-
     // Slash commands post a plain form, not the JSON payload envelope.
     if (request.method === 'POST' && url.pathname === '/slack/commands') {
       const raw = await request.text()
