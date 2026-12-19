@@ -120,6 +120,15 @@ export function sniffImageMime(bytes: Uint8Array): string | null {
 
 // Fetch a Slack-uploaded file and validate it as an image. Throws ImageError
 // with copy the modal can show.
+export function isSlackFileUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'https:' && u.hostname === 'files.slack.com'
+  } catch {
+    return false
+  }
+}
+
 export async function fetchSlackImage(
   env: Env,
   file: ImageFileRef | string
@@ -148,9 +157,15 @@ export async function fetchSlackImage(
   if (typeof ref.size === 'number' && ref.size > MAX_IMAGE_BYTES) {
     throw new ImageError(M.errImageTooBig)
   }
+  // The URL comes from the submitted view state. The bot token goes only to
+  // Slack's file host, and redirects are not followed with it attached.
+  if (!isSlackFileUrl(url)) throw new ImageError(M.errImageFailed)
   let res: Response
   try {
-    res = await fetch(url, { headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}` } })
+    res = await fetch(url, {
+      headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}` },
+      redirect: 'manual',
+    })
   } catch {
     throw new ImageError(M.errImageFailed)
   }

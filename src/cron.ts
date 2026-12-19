@@ -11,12 +11,14 @@ import { demoLog, demoState, virtualNow } from './demo'
 import { refreshDigest } from './digest'
 import { statsHash, statsMarkdown } from './admin'
 import { editCard } from './flow-review'
-import { cardInfoFor, postCardToReview } from './flow-send'
+import { cardInfoFor, postCardToReview, reviewsNotes } from './flow-send'
 import { DELIVERY_DAY, FIRST_MIDNIGHT_MS, LAST_MIDNIGHT_MS, localMidnightUTC } from './time'
 import { M, fmt } from './messages'
 import {
   backOffDue,
   claimDueNote,
+  clearReviewDms,
+  listReviewDms,
   getNote,
   holdNote,
   listNotesDueFor,
@@ -26,18 +28,20 @@ import {
   markSentMany,
   oldestPendingCard,
   pendingSummary,
+  setFeedTs,
   statusCounts,
+  type Note,
 } from './notes'
 import { getPerson } from './people'
 import { buildDeliveryMessages } from './delivery'
 import { imageUrlsForNotes, pruneImages } from './images'
 import { allSettings, clearSettingsCache, getIsoSetting, isOn, setSettings } from './settings'
-import { addPin, editCanvas, openDm, postMessage } from './slack'
+import { addPin, deleteMessage, editCanvas, openDm, postMessage } from './slack'
 import { drainDmQueue } from './senddm'
 import { nudgeDecision, nudgeText } from './reviewers'
 import { actions, button, section } from './blocks'
 import { permalink } from './digest'
-import { cachedUserTz, userTzOrNull } from './users'
+import { userTzOrNull } from './users'
 
 // Everything a cron invocation can spend on Slack fetches adds up against
 // Workers Free's 50-subrequest cap. The steps that can fan out work through
@@ -70,10 +74,12 @@ export async function runCron(env: Env): Promise<void> {
   const steps: [string, (env: Env, now: Date, budget: CronBudget) => Promise<void>, Date][] = [
     ['up', announceUp, real],
     ['repair', repairMissingCards, real],
+    ['release', releaseStuckRequests, real],
     ['hold', holdClosedReviews, now],
     ['tz', warmTimezones, real],
     ['schedule', scheduleChristmas, now],
     ['deliver', deliverAll, now],
+    ['reveal', revealSentFeedNotes, real],
     ['blank', blankOldBodies, real],
     ['milestone', announceMilestones, real],
     ['nudge', nudgeReviewQueue, real],
@@ -154,6 +160,77 @@ async function repairMissingCards(env: Env, now: Date): Promise<void> {
   }
 }
 
+// --- a note waiting on one requested reviewer who cannot or does not act ---
+// Only that reviewer holds the card, so if they lose the role, or sit on it,
+// nobody else could ever decide it and it would be held at review_close. It
+// goes back to the usual route: their copy is taken away, the channel line
+// goes, and a normal card is posted.
+
+export const REQUEST_RELEASE_MS = 12 * 60 * 60 * 1000
+
+export async function releaseStuckRequests(env: Env, now: Date, budget: CronBudget): Promise<void> {
+  // One release costs a few deletes plus a normal card post and digest.
+  if (budget.left < 8) return
+  let rows: Note[]
+  try {
+    rows =
+      (
+        await env.DB
+          .prepare(
+            "SELECT * FROM notes WHERE status = 'pending' AND reviewer_id IS NOT NULL AND review_ts IS NOT NULL AND review_ts NOT LIKE 'posting:%' ORDER BY id ASC LIMIT 20"
+          )
+          .all<Note>()
+      ).results ?? []
+  } catch {
+    // No reviewer_id column yet: nobody has asked for a reviewer.
+    return
+  }
+  const cutoff = now.getTime() - REQUEST_RELEASE_MS
+  for (const note of rows) {
+    const waited = Date.parse(note.created_at) <= cutoff
+    if (!waited && (await reviewsNotes(env, note.reviewer_id as string).catch(() => true))) continue
+
+    // Claim it: a decision or another run that got there first wins.
+    const claim = await env.DB
+      .prepare(
+        "UPDATE notes SET reviewer_id = NULL, review_ts = 'posting:release', review_channel = NULL, review_redacted = 0 WHERE id = ?1 AND status = 'pending' AND reviewer_id = ?2"
+      )
+      .bind(note.id, note.reviewer_id)
+      .run()
+    if ((claim.meta?.changes ?? 0) === 0) continue
+    budget.left -= 8
+
+    // Take the old card and line away. Best effort: a copy that cannot be
+    // deleted still loses nothing, the note is decided from the new card.
+    const copies = await listReviewDms(env.DB, note.id)
+    for (const copy of copies) {
+      await deleteMessage(env, copy.channel, copy.ts).catch(() => {})
+    }
+    await clearReviewDms(env.DB, note.id).catch(() => {})
+    if (note.review_ts) {
+      await deleteMessage(env, note.review_channel ?? env.REVIEW_CHANNEL_ID, note.review_ts).catch(
+        () => {}
+      )
+    }
+
+    const fresh = await getNote(env.DB, note.id)
+    try {
+      if (fresh && fresh.status === 'pending') await postCardToReview(env, fresh)
+    } catch (err) {
+      console.error('request release failed', String(err))
+      await logDebug(env.DB, 'request release failed', `note ${note.id} ${String(err)}`)
+    }
+    // Posted, or failed: either way the placeholder must not stay, so the
+    // repair step can post a card if this one did not land.
+    await env.DB
+      .prepare("UPDATE notes SET review_ts = NULL WHERE id = ?1 AND review_ts = 'posting:release'")
+      .bind(note.id)
+      .run()
+    // One per run: the budget is for deliveries first.
+    return
+  }
+}
+
 // --- review_close: every remaining pending note becomes held ---
 
 async function holdClosedReviews(env: Env, now: Date): Promise<void> {
@@ -206,7 +283,9 @@ async function holdClosedReviews(env: Env, now: Date): Promise<void> {
 
 // Warm the timezone cache for everyone with an approved note a few people per
 // tick, days before the deadline. By the time 25 December starts anywhere,
-// scheduleChristmas reads a D1 row instead of calling users.info.
+// scheduleChristmas reads a D1 row instead of calling users.info. Picked at
+// random: a lookup that fails every time (an account Slack cannot find) writes
+// no row, and in a fixed order a handful of those would block everyone else.
 const TZ_WARM_PER_TICK = 4
 
 export async function warmTimezones(env: Env, _now: Date, budget: CronBudget): Promise<void> {
@@ -224,7 +303,7 @@ export async function warmTimezones(env: Env, _now: Date, budget: CronBudget): P
     `SELECT DISTINCT n.recipient_id AS id FROM notes n
      WHERE n.status = 'approved' AND n.demo = 0
        AND NOT EXISTS (SELECT 1 FROM user_tz t WHERE t.user_id = n.recipient_id)
-     ORDER BY n.recipient_id LIMIT ?1`
+     ORDER BY RANDOM() LIMIT ?1`
   )
     .bind(limit)
     .all<{ id: string }>()
@@ -233,6 +312,9 @@ export async function warmTimezones(env: Env, _now: Date, budget: CronBudget): P
     await userTzOrNull(env, row.id)
   }
 }
+
+// Users.info calls scheduleChristmas may make per run on cache misses.
+const LIVE_TZ_LOOKUPS_MAX = 6
 
 export async function scheduleChristmas(
   env: Env,
@@ -246,13 +328,14 @@ export async function scheduleChristmas(
   // skips a users.info lookup per recipient, every minute, for weeks.
   if (!demo.on && now.getTime() < FIRST_MIDNIGHT_MS) return
 
-  // Demo only ever touches notes sent by people in the demo. Flipping demo on
-  // during the live event must not deliver a single real queued note early.
+  // Demo only ever touches notes written in the demo (demo = 1). An admin's
+  // real note from before the demo was switched on is still a real note:
+  // stamping it with the demo clock would deliver it early.
   if (demo.on) {
     const due = await env.DB
       .prepare(
         `SELECT n.id FROM notes n JOIN people p ON p.user_id = n.sender_id
-         WHERE n.status = 'approved' AND n.send_at IS NULL
+         WHERE n.status = 'approved' AND n.send_at IS NULL AND n.demo = 1
            AND (p.demo = 1 OR p.is_admin = 1 OR p.user_id = ?1)`
       )
       .bind(env.OWNER_ID)
@@ -267,19 +350,43 @@ export async function scheduleChristmas(
     return
   }
 
-  const rows = await env.DB
-    .prepare(
-      "SELECT DISTINCT recipient_id FROM notes WHERE status = 'approved' AND send_at IS NULL AND demo = 0"
-    )
-    .all<{ recipient_id: string }>()
+  // One read for everyone still waiting, with their cached timezone, instead
+  // of a read per recipient every minute of a 26-hour night.
+  const sql = `SELECT DISTINCT n.recipient_id AS recipient_id, t.tz AS tz
+     FROM notes n LEFT JOIN user_tz t ON t.user_id = n.recipient_id
+     WHERE n.status = 'approved' AND n.send_at IS NULL AND n.demo = 0`
+  let rows: { recipient_id: string; tz: string | null }[]
+  try {
+    rows = (await env.DB.prepare(sql).all<{ recipient_id: string; tz: string | null }>()).results ?? []
+  } catch {
+    // The cache table is made on demand: make it and read again.
+    await env.DB.prepare(
+      'CREATE TABLE IF NOT EXISTS user_tz (user_id TEXT PRIMARY KEY, tz TEXT NOT NULL, at TEXT NOT NULL)'
+    ).run()
+    rows = (await env.DB.prepare(sql).all<{ recipient_id: string; tz: string | null }>()).results ?? []
+  }
 
-  for (const row of rows.results ?? []) {
+  // Most people share a handful of timezones, and Intl is not free on a
+  // 10 ms CPU budget: one midnight per timezone per run.
+  const midnights = new Map<string, Date>()
+  const midnightIn = (tz: string): Date => {
+    let at = midnights.get(tz)
+    if (!at) {
+      at = localMidnightUTC(DELIVERY_DAY, tz)
+      midnights.set(tz, at)
+    }
+    return at
+  }
+
+  // Live lookups are capped so a pile of cache misses (or accounts whose
+  // lookup always fails) cannot spend the budget the deliveries need.
+  let lookups = Math.min(LIVE_TZ_LOOKUPS_MAX, budget.left)
+  const updates: D1PreparedStatement[] = []
+  for (const row of rows) {
     const recipientId = row.recipient_id
-    // Cached timezone first (no subrequest). Only spend budget on a live
-    // lookup when the cache missed, and let the next tick pick up the rest.
-    let tz = await cachedUserTz(env, recipientId)
-    if (tz === null) {
-      if (budget.left <= 0) continue
+    let tz = row.tz
+    if (tz === null && lookups > 0) {
+      lookups -= 1
       budget.left -= 1
       tz = await userTzOrNull(env, recipientId)
     }
@@ -287,18 +394,19 @@ export async function scheduleChristmas(
     // midnight, so wait for the next run. Once it is 25 December everywhere
     // the timezone no longer matters and nothing is left waiting on it.
     if (tz === null && now.getTime() < LAST_MIDNIGHT_MS) continue
-    const midnight = localMidnightUTC(DELIVERY_DAY, tz ?? 'UTC')
+    const midnight = midnightIn(tz ?? 'UTC')
 
     // Not their christmas yet: leave the notes waiting.
     if (now < midnight) continue
 
-    await env.DB
-      .prepare(
+    updates.push(
+      env.DB.prepare(
         "UPDATE notes SET send_at = ?2 WHERE recipient_id = ?1 AND status = 'approved' AND send_at IS NULL"
-      )
-      .bind(recipientId, midnight.toISOString())
-      .run()
+      ).bind(recipientId, midnight.toISOString())
+    )
   }
+  // One round trip when a whole timezone turns over at once.
+  if (updates.length > 0) await env.DB.batch(updates)
 }
 
 // --- the delivery: one person, one message, every note at once ---
@@ -322,8 +430,9 @@ export async function deliverAll(
 
   for (const recipientId of recipients) {
     const claimed: number[] = []
+    let due: Note[] = []
     try {
-      const due = await listNotesDueFor(
+      due = await listNotesDueFor(
         env.DB,
         recipientId,
         realNow.toISOString(),
@@ -331,13 +440,13 @@ export async function deliverAll(
       )
       if (due.length === 0) continue
 
-      // How many Slack fetches this person will cost: openDm, one post per
-      // message chunk, and one help-channel reveal edit per note that has a
-      // feed line. Stop before going over this tick's budget: the remaining
-      // recipients stay due and go out on the next minute's run.
+      // How many Slack fetches this person will cost: openDm and one post per
+      // message chunk. The help-channel reveals wait for revealSentFeedNotes,
+      // so a busy midnight spends its budget on DMs first. Stop before going
+      // over this tick's budget: the remaining recipients stay due and go out
+      // on the next minute's run.
       const planned = buildDeliveryMessages(due)
-      const revealCount = due.filter((n) => n.feed_ts !== null && n.feed_ts !== undefined).length
-      const cost = 1 + planned.length + revealCount
+      const cost = 1 + planned.length
       if (budget.left < cost) {
         if (didOne) break
         // A single heavy recipient still has to go out: let it borrow.
@@ -347,10 +456,13 @@ export async function deliverAll(
 
       // Claim each note before sending it: an overlapping run cannot claim the
       // same row, so the same note is never delivered twice.
-      const retryAt = new Date(now.getTime() + 30 * 60_000).toISOString()
+      // Each note on its own clock: a real note claimed while the demo clock
+      // runs behind would otherwise be "due" again at once and could be
+      // claimed by an overlapping run.
       const notes: typeof due = []
       for (const note of due) {
         const clock = note.demo === 1 ? demoNow : realNow
+        const retryAt = new Date(clock.getTime() + 30 * 60_000).toISOString()
         if (await claimDueNote(env.DB, note.id, retryAt, clock.toISOString())) {
           notes.push(note)
           claimed.push(note.id)
@@ -373,12 +485,6 @@ export async function deliverAll(
         // Marked as soon as it lands, in one write, before anything else can
         // fail: a note that was delivered is never delivered again.
         await markSentMany(env.DB, message.noteIds)
-        // Revealed per message too: a later failure must not leave the lines
-        // for notes that did arrive stuck on "added to the list".
-        for (const id of message.noteIds) {
-          const note = notes.find((n) => n.id === id)
-          if (note) await revealFeedNote(env, note)
-        }
       }
 
       if (demo.on) {
@@ -394,12 +500,44 @@ export async function deliverAll(
       // Back off half an hour, or exactly as long as Slack asked.
       const asked = (err as { retryAfter?: number }).retryAfter
       const waitMs = asked ? asked * 1000 : 30 * 60_000
-      const until = new Date(realNow.getTime() + waitMs).toISOString()
       // The claim already moved these out of "due", so they are named here
       // rather than listed again. Notes that did land are sent, not approved,
-      // and backOffDue leaves them alone.
-      await backOffDue(env.DB, claimed, until).catch(() => {})
+      // and backOffDue leaves them alone. Demo notes back off on the demo clock.
+      const demoIds = new Set(
+        claimed.filter((id) => due.find((n) => n.id === id)?.demo === 1)
+      )
+      const realIds = claimed.filter((id) => !demoIds.has(id))
+      await backOffDue(env.DB, realIds, new Date(realNow.getTime() + waitMs).toISOString()).catch(() => {})
+      await backOffDue(env.DB, [...demoIds], new Date(demoNow.getTime() + waitMs).toISOString()).catch(
+        () => {}
+      )
     }
+  }
+}
+
+// --- the help-channel lines name both ends once the notes have landed ---
+// Cosmetic, so it only gets what the deliveries left over this tick. A
+// revealed line's feed_ts is cleared: nothing reads it once a note is sent.
+
+const REVEAL_PER_TICK = 20
+// Only recent deliveries: older sent notes were revealed before this step
+// existed and still carry their feed_ts.
+const REVEAL_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
+
+export async function revealSentFeedNotes(env: Env, now: Date, budget: CronBudget): Promise<void> {
+  const take = Math.min(REVEAL_PER_TICK, budget.left)
+  if (take <= 0) return
+  const since = new Date(now.getTime() - REVEAL_WINDOW_MS).toISOString()
+  const rows = await env.DB
+    .prepare(
+      `SELECT * FROM notes WHERE status = 'sent' AND feed_ts IS NOT NULL AND sent_at >= ?1
+       ORDER BY sent_at ASC LIMIT ?2`
+    )
+    .bind(since, take)
+    .all<Note>()
+  for (const note of rows.results ?? []) {
+    budget.left -= 1
+    if (await revealFeedNote(env, note)) await setFeedTs(env.DB, note.id, null)
   }
 }
 

@@ -105,6 +105,17 @@ export async function setRequestedReviewer(
   }
 }
 
+export async function clearRequestedReviewer(db: D1Database, id: number): Promise<void> {
+  await db
+    .prepare('UPDATE notes SET reviewer_id = NULL WHERE id = ?1')
+    .bind(id)
+    .run()
+    .catch((err) => {
+      // No column (0016 never ran) means there was nothing to clear.
+      if (!/no such column/i.test(String(err))) throw err
+    })
+}
+
 export async function setSenderTs(db: D1Database, id: number, ts: string): Promise<void> {
   await db.prepare('UPDATE notes SET sender_ts = ?2 WHERE id = ?1').bind(id, ts).run()
 }
@@ -157,13 +168,16 @@ export async function rejectNote(
   return changed(result)
 }
 
-export async function withdrawNote(db: D1Database, id: number): Promise<void> {
-  await db
+// True only for the call that actually withdrew it, so a double submit
+// cannot post the notices twice.
+export async function withdrawNote(db: D1Database, id: number): Promise<boolean> {
+  const result = await db
     .prepare(
       "UPDATE notes SET status = 'withdrawn', reject_reason = NULL, reject_detail = NULL, send_at = NULL WHERE id = ?1 AND status IN ('pending', 'approved')"
     )
     .bind(id)
     .run()
+  return changed(result)
 }
 
 export async function holdNote(db: D1Database, id: number): Promise<void> {
@@ -175,17 +189,18 @@ export async function holdNote(db: D1Database, id: number): Promise<void> {
 
 // Bulk cancellation keeps the ORIGINAL status in reject_detail so opting back
 // in can restore each note to exactly where it was.
-export async function cancelNoteByOptOut(
-  db: D1Database,
-  id: number,
-  originalStatus: NoteStatus
-): Promise<void> {
-  await db
+// The status saved is the one the row had at the moment of the write (SQLite
+// reads the old value on the right-hand side), not one listed earlier: a
+// reviewer approving in between must come back as approved. True when this
+// call cancelled it.
+export async function cancelNoteByOptOut(db: D1Database, id: number): Promise<boolean> {
+  const result = await db
     .prepare(
-      "UPDATE notes SET status = 'cancelled', reject_reason = 'opted out', reject_detail = ?2 WHERE id = ?1 AND status IN ('pending', 'approved')"
+      "UPDATE notes SET reject_detail = status, status = 'cancelled', reject_reason = 'opted out' WHERE id = ?1 AND status IN ('pending', 'approved')"
     )
-    .bind(id, originalStatus)
+    .bind(id)
     .run()
+  return changed(result)
 }
 
 export async function restoreNoteAfterOptIn(
@@ -383,7 +398,7 @@ export async function oldestPendingCard(
 ): Promise<{ id: number; review_ts: string } | null> {
   return db
     .prepare(
-      "SELECT id, review_ts FROM notes WHERE status = 'pending' AND review_ts IS NOT NULL ORDER BY id ASC LIMIT 1"
+      "SELECT id, review_ts FROM notes WHERE status = 'pending' AND review_ts IS NOT NULL AND review_ts NOT LIKE 'posting:%' AND (review_channel IS NULL OR review_channel LIKE 'C%') ORDER BY id ASC LIMIT 1"
     )
     .first<{ id: number; review_ts: string }>()
 }

@@ -94,12 +94,13 @@ async function runWithdraw(
   wasPending: boolean,
   senderId: string
 ): Promise<void> {
-  await withdrawNote(env.DB, noteId)
+  // Delivered or decided in the moment between the check and the write, or
+  // already withdrawn by a second submit: this call changed nothing, so it
+  // must not post anything either.
+  const withdrew = await withdrawNote(env.DB, noteId)
   const fresh = await getNote(env.DB, noteId)
   if (!fresh) return
-  // Delivered or decided in the moment between the check and the write: it
-  // was not withdrawn, so its card and feed line must not claim it was.
-  if (fresh.status !== 'withdrawn') {
+  if (!withdrew || fresh.status !== 'withdrawn') {
     await republishHome(env, senderId)
     return
   }
@@ -109,28 +110,29 @@ async function runWithdraw(
   await deleteImagesForNotes(env, [noteId]).catch((err) =>
     console.error('withdrawn image cleanup failed', String(err))
   )
+  // A redacted note was kept out of the channel because its recipient reads
+  // it (or the sender asked for one reviewer). Naming the pair there now
+  // would tell the recipient who wrote to them, anonymous or not; the
+  // redacted line already reads "withdrawn" after editCard.
+  const redacted = fresh.review_redacted === 1 || !!fresh.reviewer_id
   if (fresh.review_ts) {
     const info = await cardInfoFor(env, fresh)
     await editCard(env, fresh, withdrawnCard(fresh, info))
+  }
+  if (!redacted) {
+    const text = fmt(M.reviewWithdrawn, { sender: fresh.sender_id, recipient: fresh.recipient_id })
     // In the card's thread, with "also send to channel" so it shows in the
-    // feed without becoming a second top-level message.
-    await postMessage(env, {
-      channel: env.REVIEW_CHANNEL_ID,
-      thread_ts: fresh.review_ts,
-      reply_broadcast: true,
-      text: fmt(M.reviewWithdrawn, {
-        sender: fresh.sender_id,
-        recipient: fresh.recipient_id,
-      }),
-    }).catch((err) => console.error('withdraw notice failed', String(err)))
-  } else {
-    await postMessage(env, {
-      channel: env.REVIEW_CHANNEL_ID,
-      text: fmt(M.reviewWithdrawn, {
-        sender: fresh.sender_id,
-        recipient: fresh.recipient_id,
-      }),
-    }).catch((err) => console.error('withdraw notice failed', String(err)))
+    // feed without becoming a second top-level message. Only when the card
+    // really is in the review channel: a ts from anywhere else is not a
+    // thread there.
+    const inChannel =
+      !!fresh.review_ts && (fresh.review_channel ?? env.REVIEW_CHANNEL_ID) === env.REVIEW_CHANNEL_ID
+    await postMessage(
+      env,
+      inChannel
+        ? { channel: env.REVIEW_CHANNEL_ID, thread_ts: fresh.review_ts as string, reply_broadcast: true, text }
+        : { channel: env.REVIEW_CHANNEL_ID, text }
+    ).catch((err) => console.error('withdraw notice failed', String(err)))
   }
   if (wasPending) await refreshDigest(env)
   await republishHome(env, senderId)

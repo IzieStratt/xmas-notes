@@ -23,7 +23,7 @@ import {
   restoreNoteAfterOptIn,
   type NoteStatus,
 } from './notes'
-import { ensurePerson, setOptedOut } from './people'
+import { ensurePerson, getPerson, setOptedOut } from './people'
 import { openDm, postMessage, updateMessage } from './slack'
 import { userDisplayMrkdwn, userTz } from './users'
 
@@ -43,9 +43,10 @@ export async function runOptOut(env: Env, userId: string): Promise<void> {
 
   const cancelable = await listCancelableForRecipient(env.DB, userId)
   for (const note of cancelable) {
-    await cancelNoteByOptOut(env.DB, note.id, note.status)
+    if (!(await cancelNoteByOptOut(env.DB, note.id))) continue
     // Approved notes may already have a help-channel line: take it away.
-    await dropFeedNote(env, note)
+    // Re-read, so a line posted by an approval a moment ago goes too.
+    await dropFeedNote(env, (await getNote(env.DB, note.id)) ?? note)
   }
   await setOptedOut(env.DB, userId, true)
 
@@ -110,6 +111,10 @@ export async function runOptIn(env: Env, userId: string): Promise<void> {
           ? note.reject_detail
           : null
       if (!original) continue
+      // Banned since: their notes stay off. Restoring would put a banned
+      // sender's note back in the queue, or out on Christmas morning.
+      const sender = await getPerson(env.DB, note.sender_id)
+      if (sender?.banned) continue
       await restoreNoteAfterOptIn(env.DB, note.id, original)
       restoredIds.push(note.id)
       if (original === 'pending') restoredPending = true

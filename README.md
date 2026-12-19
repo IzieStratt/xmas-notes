@@ -42,7 +42,7 @@ Learn how the bot works and what it does :)
 <img width="348" height="56" alt="image" src="https://github.com/user-attachments/assets/e6a61576-fcf5-4490-8f67-268bd60310a4" />
 <img width="457" height="193" alt="image" src="https://github.com/user-attachments/assets/32dea7f4-e063-45fe-b852-67189227efff" />
 
-As you can also see in the screenshots, there is an image of a message in the public [#xmas-notes](https://hackclub.enterprise.slack.com/archives/C0CQAA62MSB) channel on slack! If anon, it says @user sent a note to someone! If not anon, it says Someone sent a note!
+As you can also see in the screenshots, there is an image of a message in the public [#xmas-notes](https://hackclub.enterprise.slack.com/archives/C0CQAA62MSB) channel on slack! If not anon, it says @user sent a note to someone! If anon, it says Someone sent a note! On Christmas Day the line is edited to name the recipient too (and the sender, unless it was anon).
 
 ## CI and Deploys
 
@@ -54,14 +54,14 @@ As you can also see in the screenshots, there is an image of a message in the pu
 
 ## Admin + Demo 
 
-- Admins **aren't** reviewers. It lets people manage the whole platform.
+- Admins don't have to be in the review channel, but they can still review (approve and deny cards). Being an admin lets people manage the whole platform.
 - There is one hardcoded 'super admin'. In this case, its me (@macaroni).
 - Admins can schedule, change permissions, edit limits.
 - They can also set roles, set bans, audit the system, check mail boxes and check up on the [stats canvas](https://hackclub.enterprise.slack.com/docs/T0266FRGM/F0CRZBDT4U8).
 - The roles screen lists every current reviewer (with how many notes they've reviewed) and admin, each with a Remove button; add several people at once.
 - The stats canvas has a reviewer leaderboard, and there's a Leaderboard button on the admin page.
 - Reviewers get a "Reviewing" section on their home tab: queue size, their own count, their rank, and a button to the oldest card.
-- Admins and reviewers can pick who reviews a note they send ("Who reviews it?" in the write modal). They can pick themselves or any reviewer or admin, but never the person the note is for. The card goes only to that reviewer by DM, and the review channel gets a line saying who it's waiting on. If the DM can't be sent, or that person has stopped being a reviewer, the note goes through the usual review instead.
+- Admins and reviewers can pick who reviews a note they send ("Who reviews it?" in the write modal). They can pick themselves or any reviewer or admin, but never the person the note is for. The card goes only to that reviewer by DM, and the review channel gets a line saying who it's waiting on. If the DM can't be sent, or that person has stopped being a reviewer, the note goes through the usual review instead. A note still waiting on them after 12 hours, or once they stop being a reviewer, is handed back to the usual review by the cron: their copy is deleted and a normal card is posted.
 - The bot nudges the review channel when the oldest note has waited 6h (at most every 4h), and once when review closes in under 24h with notes still waiting. Switch it off under Permissions.
 - **Send DM**: an admin-only flow that messages one person, or a preset group (currently "got a christmas note but never sent one", with a tick to also include people already DMed about that group, and an Export list button that sends the whole group to your own DM as @ mentions plus the ids in a code block). The message is written in Slack's own rich text composer (bold, italic, links, emoji in a toolbar), and in a group `{user.name}` / `{user.slack}` fill in per person (the confirm screen shows how the first one reads). Nothing sends until a confirm screen lists every recipient as a mention (the full list, split over sections if it is long) and asks "are you sure?". People who have opted out can never be DMed, admin included: the group skips them, the direct picker refuses them with an error, and the send itself re-checks before every message so opting out mid-flow still stops it. A send is queued in `admin_dm_queue` and drained a few people at a time (immediately, then by the every-minute cron): Workers Free allows 50 subrequests per invocation, which a big group would blow through mid-send. Each queue row saves its progress as it goes and checks the DM history before ever re-posting a DM, so an interrupted send resumes without anyone getting two copies. Every DM is logged as a thread in the review channel ("@admin sent a direct/group DM to @user", with "From @admin:" and the message called out in the thread), the recipient's copy ends with a small "Sent by @admin" line, and each thread has a Retract button that deletes the DM from that person's DMs and rewrites the record with RETRACTED DM at the bottom.
 

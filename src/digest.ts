@@ -51,7 +51,14 @@ async function buildDigest(env: Env): Promise<void> {
   const blocks: Block[] = [section(digestText(pending.length))]
   // The oldest one that has a card: a note whose card never posted must not
   // take the button away from everything queued behind it.
-  const oldest = pending.find((note) => note.review_ts)
+  // Skips a repair still in flight ('posting:...') and a card that lives in
+  // a DM, whose ts is no link into the review channel.
+  const oldest = pending.find(
+    (note) =>
+      !!note.review_ts &&
+      !note.review_ts.startsWith('posting:') &&
+      (note.review_channel ?? env.REVIEW_CHANNEL_ID) === env.REVIEW_CHANNEL_ID
+  )
   if (oldest?.review_ts) {
     blocks.push(
       actions(

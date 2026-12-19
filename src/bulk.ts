@@ -13,6 +13,7 @@ import { ensurePerson, getPerson } from './people'
 import { isOn, parseAllowList, allSettings } from './settings'
 import { openDm, postMessage, updateView } from './slack'
 import { inDemo } from './demo'
+import { submissionsGate } from './home'
 
 export const MAX_BULK_ROWS = 200
 const USER_ID = /^[UW][A-Z0-9]{8,}$/
@@ -269,27 +270,63 @@ export async function runBulkSend(
 ): Promise<void> {
   const batch = await getBulkBatch(env, batchId)
   if (!batch || batch.user_id !== actorId) return
+  // Claim the batch before inserting anything: a double click runs this
+  // twice, and only the run that deletes the row may queue its notes.
+  const claim = await env.DB
+    .prepare('DELETE FROM bulk_batches WHERE id = ?1 AND user_id = ?2')
+    .bind(batchId, actorId)
+    .run()
+  if ((claim.meta?.changes ?? 0) === 0) return
+
   const { person } = await ensurePerson(env.DB, actorId)
   const demo = await inDemo(env, person)
 
+  // The same doors the write form has: a banned or opted-out uploader, or a
+  // closed or paused event, sends nothing.
+  const gate = await submissionsGate(env, person)
+  const refusal = person.banned
+    ? M.errSenderBanned
+    : person.opted_out
+      ? M.errSenderOptedOut
+      : gate.open
+        ? null
+        : gate.reason
+  if (refusal) {
+    await tellBulkResult(env, actorId, viewId, bulkRefusedView(refusal), refusal)
+    return
+  }
+  const settings = await allSettings(env.DB)
+  const allowAnon = isOn(settings.allow_anonymous)
+
   const ok = batch.rows.filter((r) => r.ok)
   let sent = 0
+  let skippedLater = 0
+  let cardsNow = 0
   for (const row of ok) {
     try {
+      // Opted out since the preview: their notes are off limits.
+      const recipient = await getPerson(env.DB, row.recipient)
+      if (recipient?.opted_out) {
+        skippedLater += 1
+        continue
+      }
       const noteId = await insertNote(env.DB, {
         sender_id: actorId,
         recipient_id: row.recipient,
         body: row.body,
-        anonymous: row.anonymous,
+        anonymous: row.anonymous && allowAnon,
         kind: null,
         demo,
         bulk: true,
       })
       // Demo auto-approves straight away; everything else goes to the queue.
       if (demo) {
-        const note = await getNote(env.DB, noteId)
-        if (note) await approveNote(env.DB, noteId, 'demo')
-      } else {
+        await approveNote(env.DB, noteId, 'demo')
+      } else if (cardsNow < BULK_CARDS_NOW) {
+        // A card costs several Slack calls (post, digest, home tab), and one
+        // request only gets 50: the first few go now, the cron's card
+        // repair posts the rest a few a minute.
+        cardsNow += 1
         const note = await getNote(env.DB, noteId)
         if (note) await postCardToReview(env, note)
       }
@@ -298,19 +335,38 @@ export async function runBulkSend(
       console.error('bulk row failed', String(err))
     }
   }
-  await env.DB.prepare('DELETE FROM bulk_batches WHERE id = ?1').bind(batchId).run()
   await refreshDigest(env).catch(() => {})
 
-  const skipped = batch.rows.length - ok.length
+  const skipped = batch.rows.length - ok.length + skippedLater
   const view = bulkDoneView(sent, skipped)
+  await tellBulkResult(env, actorId, viewId, view, fmt(M.bulkSent, { n: sent }))
+}
+
+// Cards posted during the send itself; the rest wait for the cron.
+const BULK_CARDS_NOW = 4
+
+function bulkRefusedView(reason: string): Record<string, unknown> {
+  return {
+    type: 'modal',
+    callback_id: 'bulk_done',
+    title: { type: 'plain_text', text: M.bulkPreviewTitle, emoji: true },
+    close: { type: 'plain_text', text: M.close, emoji: true },
+    blocks: [section(reason)],
+  }
+}
+
+async function tellBulkResult(
+  env: Env,
+  actorId: string,
+  viewId: string | undefined,
+  view: Record<string, unknown>,
+  text: string
+): Promise<void> {
   if (viewId) {
     await updateView(env, viewId, view).catch(() => {})
   } else {
     const dm = await openDm(env, actorId)
-    await postMessage(env, {
-      channel: dm,
-      text: fmt(M.bulkSent, { n: sent }),
-    })
+    await postMessage(env, { channel: dm, text })
   }
 }
 
