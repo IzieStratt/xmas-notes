@@ -14,6 +14,7 @@ import {
   type DmPlan,
 } from '../src/senddm'
 import { M, fmt } from '../src/messages'
+import { radio } from '../src/blocks'
 
 const plan = (over: Partial<DmPlan> = {}): DmPlan => ({
   mode: 'direct',
@@ -190,5 +191,49 @@ describe('limits and labels', () => {
   test('the only group resolves to its label, an unknown key falls back to itself', () => {
     expect(groupLabel('received_no_send')).toBe(M.sendDmGroupReceivedNoSend)
     expect(groupLabel('nonsense')).toBe('nonsense')
+  })
+})
+
+// Slack validates a preselected option against the whole option schema. A
+// bare { value } makes views.open answer "missing required field: text" and
+// the modal silently never opens: no error reaches the person clicking, which
+// is exactly how the Send DM button died.
+describe('preselected options carry their text', () => {
+  const options = [
+    { text: 'one person', value: 'direct' },
+    { text: 'a whole group', value: 'group' },
+  ]
+
+  test('the radio helper resolves the whole option, not just the value', () => {
+    const block: any = radio({ action_id: 'mode', options, initial: 'group' })
+    expect(block.initial_option).toEqual({
+      text: { type: 'plain_text', text: 'a whole group', emoji: true },
+      value: 'group',
+    })
+  })
+
+  test('no preselection means no initial_option at all', () => {
+    const block: any = radio({ action_id: 'mode', options })
+    expect('initial_option' in block).toBe(false)
+  })
+
+  test('every Send DM screen sends Slack the full option object', () => {
+    const views = [
+      sendDmModal(),
+      composeView({ mode: 'direct' }),
+      composeView({ mode: 'group', again: true }),
+    ]
+    const seen: any[] = []
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) return node.forEach(walk)
+      if (!node || typeof node !== 'object') return
+      const obj = node as Record<string, unknown>
+      if (obj.initial_option) seen.push(obj.initial_option)
+      if (Array.isArray(obj.initial_options)) seen.push(...obj.initial_options)
+      Object.values(obj).forEach(walk)
+    }
+    views.forEach(walk)
+    expect(seen.length).toBeGreaterThan(0)
+    for (const option of seen) expect(typeof option.text?.text).toBe('string')
   })
 })

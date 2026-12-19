@@ -153,14 +153,19 @@ export function radio(opts: {
   options: { text: string; value: string }[]
   initial?: string
 }): Block {
+  const options = opts.options.map((o) => ({
+    text: { type: 'plain_text', text: o.text, emoji: true },
+    value: o.value,
+  }))
+  const initial = opts.initial ? options.find((o) => o.value === opts.initial) : undefined
   return {
     type: 'radio_buttons',
     action_id: opts.action_id,
-    options: opts.options.map((o) => ({
-      text: { type: 'plain_text', text: o.text, emoji: true },
-      value: o.value,
-    })),
-    ...(opts.initial ? { initial_option: { value: opts.initial } } : {}),
+    options,
+    // Slack validates initial_option against the full option schema, so the
+    // text has to travel with it: a bare { value } makes views.open fail with
+    // "missing required field: text" and the modal never opens.
+    ...(initial ? { initial_option: initial } : {}),
   }
 }
 
