@@ -43,7 +43,9 @@ export const BODY_MAX = 2000
 // screen both get cut well inside it so a long message never breaks a card.
 const THREAD_BODY_MAX = 2400
 const CONFIRM_BODY_MAX = 1500
-const NAMES_MAX = 25
+// A section tops out at 3000 characters: the confirm list, the export list
+// and the message quotes are all split under this so nothing gets rejected.
+const SECTION_BUDGET = 2600
 // chat.postMessage is rate limited; a group send fans out two messages per
 // person, so a few at a time (with a 429 wait) beats one big burst.
 const SEND_CONCURRENCY = 3
@@ -231,10 +233,47 @@ export function retractedBlocks(adminId: string, body: string): Block[] {
   ]
 }
 
-export function nameList(ids: string[], max = NAMES_MAX): string {
-  const shown = ids.slice(0, max).map((id) => `<@${id}>`).join(', ')
-  const rest = ids.length - Math.min(ids.length, max)
-  return rest > 0 ? `${shown}, ${fmt(M.sendDmMoreNames, { n: rest })}` : shown
+// Every name as a mention, no cap: the confirm screen and the export show
+// the whole list so an admin can check it and everyone in it can be @'d.
+export function nameList(ids: string[]): string {
+  return ids.map((id) => `<@${id}>`).join(', ')
+}
+
+// Split a mention list into pieces that each fit in one section, never
+// cutting a mention in half.
+export function mentionChunks(ids: string[], budget = SECTION_BUDGET): string[] {
+  const chunks: string[] = []
+  let cur = ''
+  for (const id of ids) {
+    const mention = `<@${id}>`
+    const next = cur ? `${cur}, ${mention}` : mention
+    if (cur && next.length > budget) {
+      chunks.push(cur)
+      cur = mention
+    } else {
+      cur = next
+    }
+  }
+  if (cur) chunks.push(cur)
+  return chunks
+}
+
+// The same idea for one-per-line text (the export's id block).
+export function lineChunks(lines: string[], budget = SECTION_BUDGET): string[][] {
+  const chunks: string[][] = []
+  let cur: string[] = []
+  let len = 0
+  for (const line of lines) {
+    if (cur.length > 0 && len + line.length + 1 > budget) {
+      chunks.push(cur)
+      cur = []
+      len = 0
+    }
+    cur.push(line)
+    len += line.length + 1
+  }
+  if (cur.length > 0) chunks.push(cur)
+  return chunks
 }
 
 // --- screens ---
@@ -339,16 +378,26 @@ export function composeView(opts: ComposeOpts): Record<string, unknown> {
 
 export function confirmBlocks(
   plan: DmPlan,
-  opts: { names: string; count: number; example?: { name: string; body: string } }
+  opts: { ids: string[]; example?: { name: string; body: string } }
 ): Block[] {
-  const intro =
-    plan.mode === 'direct'
-      ? fmt(M.sendDmConfirmOne, { names: opts.names })
-      : fmt(M.sendDmConfirmGroup, { n: opts.count, names: opts.names })
-  const blocks: Block[] = [
-    section(intro),
-    section(fmt(M.sendDmConfirmMessage, { body: snippet(plan.body, CONFIRM_BODY_MAX) })),
-  ]
+  // The whole list, every name a mention. A long list wraps onto more
+  // sections instead of being cut off with a count.
+  const blocks: Block[] = []
+  if (plan.mode === 'direct') {
+    const name = `<@${opts.ids[0] ?? plan.target ?? ''}>`
+    blocks.push(section(fmt(M.sendDmConfirmOne, { names: name })))
+  } else {
+    const chunks = mentionChunks(opts.ids)
+    if (chunks.length <= 1) {
+      blocks.push(
+        section(fmt(M.sendDmConfirmGroup, { n: opts.ids.length, names: chunks[0] ?? '' }))
+      )
+    } else {
+      blocks.push(section(fmt(M.sendDmConfirmGroupLead, { n: opts.ids.length })))
+      for (const piece of chunks) blocks.push(section(piece))
+    }
+  }
+  blocks.push(section(fmt(M.sendDmConfirmMessage, { body: snippet(plan.body, CONFIRM_BODY_MAX) })))
   // Only worth a second line when the message actually has something to fill
   // in: the raw text is already above it.
   if (opts.example) {
@@ -372,8 +421,6 @@ async function planRecipients(env: Env, plan: DmPlan): Promise<string[]> {
 
 export async function confirmView(env: Env, plan: DmPlan): Promise<Record<string, unknown>> {
   const ids = await planRecipients(env, plan)
-  const names =
-    plan.mode === 'direct' && plan.target ? `<@${plan.target}>` : nameList(ids)
   let example: { name: string; body: string } | undefined
   const first = ids[0]
   if (first && /\{user\.(name|slack)\}/.test(plan.body)) {
@@ -388,7 +435,7 @@ export async function confirmView(env: Env, plan: DmPlan): Promise<Record<string
     submit: M.sendDmSend,
     close: M.cancel,
     private_metadata: planMeta(plan),
-    blocks: confirmBlocks(plan, { names, count: ids.length, example }),
+    blocks: confirmBlocks(plan, { ids, example }),
   })
 }
 
@@ -605,8 +652,25 @@ export async function runSendDm(env: Env, actorId: string, plan: DmPlan): Promis
 
 // --- export ---
 
-// The group's ids into the admin's own DM, one per line in a code block, so
-// they can be pasted into a sheet. The compose screen comes back untouched
+// The export message: everyone in the list as mentions, then the same people
+// as ids in a code block for pasting into a sheet. Both sides fit whatever
+// Slack's per-section limit allows by splitting into more sections.
+export function exportMessage(
+  ids: string[],
+  groupKey: string
+): { text: string; blocks: Block[] } {
+  if (ids.length === 0) return { text: M.sendDmNobody, blocks: [section(M.sendDmNobody)] }
+  const header = fmt(M.sendDmExportHeader, { n: ids.length, group: groupLabel(groupKey) })
+  const blocks: Block[] = [section(header)]
+  for (const piece of mentionChunks(ids)) blocks.push(section(piece))
+  for (const chunk of lineChunks(ids)) {
+    blocks.push(section(`\`\`\`\n${chunk.join('\n')}\n\`\`\``))
+  }
+  return { text: `${header}\n${nameList(ids)}`, blocks }
+}
+
+// The group's people (as @ mentions) plus their ids (one per line in a code
+// block) into the admin's own DM. The compose screen comes back untouched
 // apart from the confirmation line.
 export async function runSendDmExport(env: Env, actorId: string, payload: any): Promise<void> {
   if (!(await guardAdmin(env, actorId))) return
@@ -619,12 +683,8 @@ export async function runSendDmExport(env: Env, actorId: string, payload: any): 
   const ids = await groupRecipients(env, group, again)
   const body = richTextInputValue(values.block_dm_body?.body)
 
-  const text =
-    ids.length === 0
-      ? M.sendDmNobody
-      : `${fmt(M.sendDmExportHeader, { n: ids.length, group: groupLabel(group) })}\n\`\`\`\n${ids.join('\n')}\n\`\`\``
   const dm = await openDm(env, actorId)
-  await postMessage(env, { channel: dm, text })
+  await postMessage(env, { channel: dm, ...exportMessage(ids, group) })
 
   if (payload.view?.id) {
     await updateView(

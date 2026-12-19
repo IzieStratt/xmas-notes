@@ -4,8 +4,10 @@ import {
   BODY_MAX,
   composeView,
   confirmBlocks,
+  exportMessage,
   groupLabel,
   groupRecipients,
+  mentionChunks,
   nameList,
   parsePlan,
   planMeta,
@@ -121,13 +123,19 @@ describe('the review-channel record', () => {
 })
 
 describe('nameList', () => {
-  test('lists mentions and counts the rest', () => {
+  test('lists every mention, with no cap', () => {
     expect(nameList(['U1', 'U2'])).toBe('<@U1>, <@U2>')
-    const many = Array.from({ length: 30 }, (_, i) => `U${i}`)
+    const many = Array.from({ length: 300 }, (_, i) => `U${i}`)
     const text = nameList(many)
-    expect(text).toContain('<@U0>')
-    expect(text).toContain(fmt(M.sendDmMoreNames, { n: 5 }))
-    expect(text.split('<@').length - 1).toBe(25)
+    expect(text.split('<@').length - 1).toBe(300)
+  })
+
+  test('long lists split into section-sized pieces without losing a name', () => {
+    const many = Array.from({ length: 400 }, (_, i) => `U${String(i).padStart(9, '0')}`)
+    const chunks = mentionChunks(many)
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const c of chunks) expect(c.length).toBeLessThanOrEqual(2600)
+    expect(chunks.join(', ')).toBe(nameList(many))
   })
 })
 
@@ -172,7 +180,7 @@ describe('screens', () => {
   })
 
   test('the confirm screen says who, what, and asks', () => {
-    const one = confirmBlocks(plan(), { names: '<@U0TARGET01>', count: 1 })
+    const one = confirmBlocks(plan(), { ids: ['U0TARGET01'] })
     expect(one[0]!.text.text).toBe(fmt(M.sendDmConfirmOne, { names: '<@U0TARGET01>' }))
     expect(one[0]!.text.text).toContain('<@U0TARGET01>')
     expect(one[0]!.text.text).toContain('direct')
@@ -180,24 +188,33 @@ describe('screens', () => {
     expect(one.at(-1)!.text.text).toBe(M.sendDmConfirmAsk)
 
     const group = confirmBlocks(plan({ mode: 'group', group: 'received_no_send' }), {
-      names: '<@U1>, <@U2>',
-      count: 2,
+      ids: ['U1', 'U2'],
     })
     expect(group[0]!.text.text).toBe(fmt(M.sendDmConfirmGroup, { n: 2, names: '<@U1>, <@U2>' }))
     expect(group[0]!.text.text).toContain('2')
   })
 
+  test('the confirm screen lists the whole group, every one a mention', () => {
+    const ids = Array.from({ length: 400 }, (_, i) => `U${String(i).padStart(9, '0')}`)
+    const blocks = confirmBlocks(plan({ mode: 'group', group: 'received_no_send' }), { ids })
+    const text = blocks.map((b) => b.text.text).join('\n')
+    for (const id of ids) expect(text).toContain(`<@${id}>`)
+    expect(text).toContain(fmt(M.sendDmConfirmGroupLead, { n: 400 }))
+    expect(text).not.toContain('more')
+    for (const b of blocks) expect(b.text.text.length).toBeLessThanOrEqual(3000)
+    expect(blocks.at(-1)!.text.text).toBe(M.sendDmConfirmAsk)
+  })
+
   test('the filled-in example only appears when there is something to fill in', () => {
     const withExample = confirmBlocks(plan({ body: 'hi {user.name}' }), {
-      names: '<@U1>',
-      count: 1,
+      ids: ['U1'],
       example: { name: 'Ada', body: 'hi Ada' },
     })
     expect(withExample).toHaveLength(4)
     expect(withExample[2]!.text.text).toBe(fmt(M.sendDmConfirmExample, { name: 'Ada', body: 'hi Ada' }))
     expect(withExample[2]!.text.text).toContain('Ada')
 
-    const plain = confirmBlocks(plan(), { names: '<@U1>', count: 1 })
+    const plain = confirmBlocks(plan(), { ids: ['U1'] })
     expect(plain).toHaveLength(3)
     expect(
       plain
@@ -205,6 +222,30 @@ describe('screens', () => {
         .join(' ')
         .includes('Ada')
     ).toBe(false)
+  })
+})
+
+describe('the export list', () => {
+  test('shows everyone as mentions, then their ids for copying', () => {
+    const msg = exportMessage(['U1', 'U2'], 'received_no_send')
+    const text = msg.blocks.map((b) => b.text.text).join('\n')
+    expect(text).toContain('<@U1>, <@U2>')
+    expect(text).toContain('```\nU1\nU2\n```')
+    expect(text).toContain(groupLabel('received_no_send'))
+    expect(msg.text).toContain('<@U1>')
+  })
+
+  test('long export lists split without losing anyone', () => {
+    const ids = Array.from({ length: 300 }, (_, i) => `U${String(i).padStart(9, '0')}`)
+    const msg = exportMessage(ids, 'received_no_send')
+    const text = msg.blocks.map((b) => b.text.text).join('\n')
+    for (const id of ids) expect(text).toContain(`<@${id}>`)
+    const codeLines = msg.blocks
+      .map((b) => b.text.text)
+      .filter((t) => t.startsWith('```'))
+      .flatMap((t) => t.replace(/^```\n/, '').replace(/\n```$/, '').split('\n'))
+    expect(codeLines).toEqual(ids)
+    for (const b of msg.blocks) expect(b.text.text.length).toBeLessThanOrEqual(3000)
   })
 })
 
