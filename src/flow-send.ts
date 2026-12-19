@@ -30,6 +30,7 @@ import {
   getNote,
   insertNote,
   setReviewRedacted,
+  setRequestedReviewer,
   setReviewTs,
   setSendAt,
   setSenderTs,
@@ -56,6 +57,30 @@ import { resolveRecipient, userDisplayMrkdwn } from './users'
 export const BODY_MAX = 2000
 
 const ANON_OPTION = '1'
+
+// Admins, the owner and review-channel members. Someone who has never opened
+// the app has no people row yet and can still be a reviewer.
+export async function reviewsNotes(env: Env, userId: string): Promise<boolean> {
+  const person = await getPerson(env.DB, userId)
+  if (person) return canReview(env, person)
+  return isOwner(env, userId) || (await isReviewer(env, userId))
+}
+
+// Why a requested reviewer is refused, or null when they are fine. The
+// sender may pick themselves; the recipient is never allowed, or they would
+// read their own surprise.
+export async function requestedReviewerError(
+  env: Env,
+  senderId: string,
+  reviewerId: string,
+  recipientId: string | null
+): Promise<string | null> {
+  if (recipientId && reviewerId === recipientId) return M.errReviewerIsRecipient
+  if (reviewerId === senderId) return null
+  if (!/^[UW][A-Z0-9]{8,}$/.test(reviewerId)) return M.errReviewerNotReviewer
+  const ok = await reviewsNotes(env, reviewerId).catch(() => false)
+  return ok ? null : M.errReviewerNotReviewer
+}
 
 export async function writeModal(
   env: Env,
@@ -123,6 +148,23 @@ export async function writeModal(
             { text: { type: 'plain_text', text: M.anonLabel, emoji: true }, value: ANON_OPTION },
           ],
         },
+      })
+    )
+  }
+
+  // Admins and reviewers can choose who reviews their note. Optional: left
+  // empty, it goes the usual way.
+  if (!demo.on && (await reviewsNotes(env, userId).catch(() => false))) {
+    blocks.push(
+      input({
+        block_id: 'block_reviewer',
+        label: M.reviewerPickLabel,
+        hint: M.reviewerPickHint,
+        optional: true,
+        element: usersSelect({
+          action_id: 'reviewer',
+          placeholder: M.reviewerPickPlaceholder,
+        }),
       })
     )
   }
@@ -241,6 +283,16 @@ export async function submitWrite(
     recipientId = null
   } else if (!recipientId) {
     errors.block_recipient = M.errRecipientNotFound
+  }
+
+  // A requested reviewer only counts when the sender can review: the field is
+  // only shown to them, and anything else in the payload is ignored.
+  const reviewerInput = pickUserId(values.block_reviewer?.reviewer)
+  let requestedReviewer: string | null = null
+  if (reviewerInput && (await reviewsNotes(env, userId).catch(() => false))) {
+    const problem = await requestedReviewerError(env, userId, reviewerInput, recipientId)
+    if (problem) errors.block_reviewer = problem
+    else requestedReviewer = reviewerInput
   }
 
   if (body.length === 0) errors.block_body = M.errEmpty
@@ -413,6 +465,17 @@ export async function submitWrite(
     }
   }
 
+  // Best effort: if it cannot be stored the note still gets reviewed, just
+  // the usual way.
+  if (requestedReviewer) {
+    try {
+      await setRequestedReviewer(env.DB, noteId, requestedReviewer)
+    } catch (err) {
+      console.error('requested reviewer failed', String(err))
+      await logDebug(env.DB, 'requested reviewer failed', `note ${noteId} ${String(err)}`).catch(() => {})
+    }
+  }
+
   // Demo: no human in the loop. Approved straight away, one DM to the sender,
   // and a line in the public demo channel.
   if (await inDemo(env, sender)) {
@@ -577,16 +640,64 @@ async function postReviewByDm(env: Env, note: Note): Promise<void> {
   await refreshDigest(env)
 }
 
+// The card goes to the requested reviewer by DM; the channel gets a line
+// saying who it is waiting on, never the note (the recipient may read the
+// channel). False when the DM could not be sent, so the caller falls back to
+// the usual route rather than stranding the note.
+async function postToRequestedReviewer(env: Env, note: Note): Promise<boolean> {
+  const reviewerId = note.reviewer_id as string
+  // Picked when the note was written; check again in case the reviewer was
+  // removed since (the cron can repost a card much later).
+  if (reviewerId === note.recipient_id) return false
+  if (reviewerId !== note.sender_id && !(await reviewsNotes(env, reviewerId).catch(() => false))) {
+    return false
+  }
+
+  const info = await cardInfoFor(env, note)
+  const blocks = pendingCard(note, info)
+  const text = fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName })
+
+  let dm: string
+  let ts: string
+  try {
+    dm = await openDm(env, reviewerId)
+    ts = await postMessage(env, { channel: dm, text, blocks })
+  } catch (err) {
+    console.error('requested reviewer dm failed', String(err))
+    await logDebug(env.DB, 'requested reviewer dm failed', `note ${note.id} ${String(err)}`).catch(() => {})
+    return false
+  }
+
+  try {
+    const noticeTs = await postMessage(env, {
+      channel: env.REVIEW_CHANNEL_ID,
+      text: fmt(M.reviewRequestedNotice, { reviewer: reviewerId, status: M.statusPending }),
+    })
+    await setReviewTs(env.DB, note.id, env.REVIEW_CHANNEL_ID, noticeTs)
+    await setReviewRedacted(env.DB, note.id)
+    await addReviewDm(env.DB, note.id, dm, ts)
+  } catch (err) {
+    // No channel line: the DM itself becomes the card, so it is still
+    // tracked and the cron does not post a second one.
+    console.error('requested reviewer notice failed', String(err))
+    await setReviewTs(env.DB, note.id, dm, ts)
+  }
+  await refreshDigest(env)
+  return true
+}
+
 // The card on its own, so a note whose first card post failed can be repaired
 // by the cron without senting its "on its way" DM twice.
 export async function postCardToReview(env: Env, note: Note): Promise<void> {
+  // The sender asked for one reviewer: only they get the card.
+  if (note.reviewer_id && (await postToRequestedReviewer(env, note))) {
+    await republishHome(env, note.sender_id)
+    return
+  }
+
   // If the recipient can review, the card must not go in the channel. A
   // reviewer who has never opened the app has no row yet and still counts.
-  const recipient = await getPerson(env.DB, note.recipient_id)
-  const reviews = recipient
-    ? await canReview(env, recipient)
-    : isOwner(env, note.recipient_id) || (await isReviewer(env, note.recipient_id))
-  if (reviews) {
+  if (await reviewsNotes(env, note.recipient_id)) {
     await postReviewByDm(env, note)
     await republishHome(env, note.sender_id)
     return

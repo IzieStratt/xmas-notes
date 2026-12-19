@@ -71,6 +71,9 @@ export function pendingCard(
     capLine(note, info),
     reviewButtons(note, info),
   ]
+  if (note.reviewer_id) {
+    blocks.push(context(fmt(M.cardRequestedReviewer, { reviewer: note.reviewer_id })))
+  }
   if (retracted) {
     blocks.push(context(fmt(M.cardRetracted, { by: retracted.by, reason: escapeNames(retracted.reason) })))
   }
