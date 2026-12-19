@@ -7,6 +7,7 @@ import {
   drainDmQueue,
   enqueueSendDm,
   exportMessage,
+  fixBrokenDmBody,
   groupLabel,
   groupRecipients,
   mentionChunks,
@@ -692,5 +693,27 @@ describe('the DM queue sends slowly without duplicating', () => {
     } finally {
       h.restore()
     }
+  })
+})
+
+describe('fixing a mistyped placeholder', () => {
+  test('turns the literal typo into the real mention for that person', () => {
+    expect(fixBrokenDmBody(':hiiiii: (user.slack}\nhello', 'U07EB2Y76DP')).toBe(
+      ':hiiiii: <@U07EB2Y76DP>\nhello'
+    )
+    expect(fixBrokenDmBody('hi {user.slack}', 'U1')).toBe('hi <@U1>')
+    expect(fixBrokenDmBody('already fine <@U1>', 'U1')).toBe('already fine <@U1>')
+  })
+
+  test('an updated thread record carries the note and keeps the retract button', () => {
+    const blocks = threadBlocks('U0ADMIN01', 'new body', 7, M.dmResentNote)
+    const text = blocks[0]!.text.text as string
+    expect(text).toContain('> new body')
+    expect(text).toContain(`_${M.dmResentNote}_`)
+    const [btn] = buttons(blocks)
+    expect(btn.action_id).toBe('admin_dm_retract')
+    expect(btn.value).toBe('7')
+    const plain = threadBlocks('U0ADMIN01', 'new body', 7)
+    expect(plain[0]!.text.text as string).not.toContain('_')
   })
 })

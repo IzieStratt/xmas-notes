@@ -463,6 +463,7 @@ export default {
   dmReviewLineDirect: "<@{admin}> sent a direct DM to <@{user}>",
   dmReviewLineGroup: "<@{admin}> sent a group DM to <@{user}>",
   dmThreadFrom: "From <@{admin}>:",
+  dmResentNote: "updated: resent with the mention fixed",
   dmSentBy: "Sent by <@{admin}>",
   dmRetracted: "RETRACTED DM",
   dmRetractDone: "retracted. deleted from their dms.",

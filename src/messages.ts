@@ -365,6 +365,7 @@ const DRAFTS = {
   dmReviewLineDirect: '<@{admin}> sent a direct DM to <@{user}>',
   dmReviewLineGroup: '<@{admin}> sent a group DM to <@{user}>',
   dmThreadFrom: 'From <@{admin}>:',
+  dmResentNote: 'Updated: resent with the mention fixed.',
   dmSentBy: 'Sent by <@{admin}>',
   dmRetracted: 'RETRACTED DM',
   dmRetractDone: 'Retracted. Deleted from their DMs.',

@@ -10,6 +10,7 @@ import { runCron } from './cron'
 import { handleEvent } from './events'
 import { handleInteractivity } from './interactivity'
 import { getImageUrl } from './images'
+import { resendBrokenDm } from './senddm'
 import { M } from './messages'
 import { verifySlackSignature } from './verify'
 
@@ -100,6 +101,23 @@ export default {
         status: 302,
         headers: { location: target, 'cache-control': 'no-store' },
       })
+    }
+
+    // Temporary one-off endpoint, signed like a Slack request: retracts a DM
+    // that went out with a literal "(user.slack}" and sends the corrected
+    // copy, updating the review thread to match.
+    if (request.method === 'POST' && url.pathname === '/internal/resend-broken-dm') {
+      const raw = await request.text()
+      if (!(await verifyRequest(request, env, raw))) {
+        return new Response('invalid signature', { status: 401 })
+      }
+      try {
+        const body = JSON.parse(raw)
+        const out = await resendBrokenDm(env, String(body.recipientId ?? ''))
+        return new Response(JSON.stringify(out), { headers: JSON_HEADERS })
+      } catch (err) {
+        return new Response(`failed: ${String(err)}`, { status: 500 })
+      }
     }
 
     // Slash commands post a plain form, not the JSON payload envelope.
