@@ -10,6 +10,7 @@ import {
   adminLimitsModal,
   adminMailboxPickModal,
   adminNumbersModal,
+  adminOptedOutModal,
   adminPermissionsModal,
   adminRolesModal,
   adminScheduleModal,
@@ -197,6 +198,8 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openView(env, actor, await adminRolesModal(env), trigger)
     case 'admin_bans':
       return openView(env, actor, await adminBansModal(env), trigger)
+    case 'admin_opted_out':
+      return openView(env, actor, await adminOptedOutModal(env), trigger)
     case 'admin_audit':
       return openView(env, actor, await adminAuditModal(env), trigger)
     case 'admin_numbers':

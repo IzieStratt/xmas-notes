@@ -91,6 +91,13 @@ export async function countOptedOut(db: D1Database): Promise<number> {
   return row?.n ?? 0
 }
 
+export async function listOptedOut(db: D1Database): Promise<Person[]> {
+  const rows = await db
+    .prepare('SELECT * FROM people WHERE opted_out = 1 ORDER BY opted_out_at DESC')
+    .all<Person>()
+  return rows.results ?? []
+}
+
 // --- App Home page (notes | admin) ---
 
 export async function setHomeTab(db: D1Database, userId: string, tab: string): Promise<void> {

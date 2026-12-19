@@ -255,6 +255,7 @@ export default {
   adminSettings: "scary settings",
   adminRoles: "reviewers and admins",
   adminBans: ":fear: bans",
+  adminOptedOut: "opted out list",
   adminSendDm: "send dm",
   adminAudit: "audit log",
   adminNumbers: "crunchin' those: NUMBERS",
@@ -361,6 +362,11 @@ export default {
   unbanButton: "Unban",
   bannedListTitle: "Banned right now",
   bannedNone: "Nobody is banned.",
+  // --- admin opted-out list ---
+  optedOutModalTitle: "Opted out",
+  optedOutListTitle: "People who opted out",
+  optedOutNone: "Nobody has opted out.",
+  optedOutRow: "<@{user}> · opted out {when}",
   // --- admin audit modal ---
   auditModalTitle: "Audit log",
   auditEmpty: "Nothing logged yet.",

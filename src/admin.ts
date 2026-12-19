@@ -47,7 +47,7 @@ import {
   type Note,
 } from './notes'
 import { previewText } from './render'
-import { clearBan, countOptedOut, ensurePerson, listBanned, listDemoMembers, setBanned, setIsAdmin } from './people'
+import { clearBan, countOptedOut, ensurePerson, listBanned, listDemoMembers, listOptedOut, setBanned, setIsAdmin } from './people'
 import { clearReviewerCache, isOwner, isAdmin } from './roles'
 import { recentAudit, writeAudit } from './audit'
 import { allSettings, isOn, parseAllowList, setSettings } from './settings'
@@ -709,6 +709,44 @@ export async function submitMailboxClear(
   await writeAudit(env.DB, actorId, 'mailbox.clear', recipientId, String(removed))
   ctx.waitUntil(republishHome(env, recipientId).catch(() => {}))
   return { response_action: 'update', view: await mailboxView(env, recipientId) }
+}
+
+// --- opted-out list ---
+//
+// Read-only: who has opted out and when. Names are live mentions so the
+// admin can open a profile straight from the list.
+export async function adminOptedOutModal(env: Env): Promise<Record<string, unknown>> {
+  const rows = await listOptedOut(env.DB)
+  const blocks: Block[] = []
+  if (rows.length === 0) {
+    blocks.push(section(M.optedOutNone))
+  } else {
+    blocks.push(section(M.optedOutListTitle))
+    const lines = rows.map((p) =>
+      fmt(M.optedOutRow, {
+        user: p.user_id,
+        when: (p.opted_out_at ?? p.first_seen ?? '').slice(0, 16).replace('T', ' '),
+      })
+    )
+    // One section tops out at 3000 characters: wrap long lists.
+    let chunk = ''
+    for (const line of lines) {
+      const next = chunk ? `${chunk}\n${line}` : line
+      if (chunk && next.length > 2800) {
+        blocks.push(section(chunk))
+        chunk = line
+      } else {
+        chunk = next
+      }
+    }
+    if (chunk) blocks.push(section(chunk))
+  }
+  return modal({
+    callback_id: 'admin_opted_out',
+    title: M.optedOutModalTitle,
+    close: M.close,
+    blocks,
+  })
 }
 
 // --- audit ---

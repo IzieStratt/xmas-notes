@@ -315,6 +315,7 @@ const DRAFTS = {
   adminSettings: 'Settings',
   adminRoles: 'Reviewers and admins',
   adminBans: 'Bans',
+  adminOptedOut: 'Opted out list',
   adminSendDm: 'Send DM',
   adminAudit: 'Audit log',
   adminNumbers: 'Numbers',
@@ -487,6 +488,12 @@ const DRAFTS = {
   unbanButton: 'Unban',
   bannedListTitle: 'Banned right now',
   bannedNone: 'Nobody is banned.',
+
+  // --- admin opted-out list ---
+  optedOutModalTitle: 'Opted out',
+  optedOutListTitle: 'People who opted out',
+  optedOutNone: 'Nobody has opted out.',
+  optedOutRow: '<@{user}> · opted out {when}',
 
   // --- admin audit modal ---
   auditModalTitle: 'Audit log',
