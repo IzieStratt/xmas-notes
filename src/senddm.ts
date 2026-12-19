@@ -96,9 +96,11 @@ function groupOptions(): { text: string; value: string }[] {
   return DM_GROUPS.map((g) => ({ text: M[g.label], value: g.key }))
 }
 
-// Everyone who was sent a note (so: approved and delivered) and has never
-// sent one themselves. With `again` the people already DMed about this group
-// are kept in; without it they drop out, so a second run does not repeat it.
+// Everyone who has been sent a note (approved, or already delivered) and has
+// never sent one themselves. Approved is the important one: notes only turn
+// into 'sent' on Christmas Day, so until then 'sent' alone matches nobody.
+// With `again` the people already DMed about this group are kept in; without
+// it they drop out, so a second run does not repeat it.
 export async function groupRecipients(
   env: Env,
   groupKey: string,
@@ -106,9 +108,21 @@ export async function groupRecipients(
 ): Promise<string[]> {
   if (!DM_GROUPS.some((g) => g.key === groupKey)) return []
   await ensureAdminDms(env)
+  // "Sent one" is the same set the send caps count: pending, approved or
+  // sent. A rejected or withdrawn attempt does not disqualify anyone, and a
+  // held one is not counted either. Demo notes and demo people stay out, as
+  // do opted-out or banned people.
   const base = `SELECT DISTINCT n.recipient_id AS id FROM notes n
-     WHERE n.status = 'sent'
-       AND NOT EXISTS (SELECT 1 FROM notes s WHERE s.sender_id = n.recipient_id)`
+     LEFT JOIN people p ON p.user_id = n.recipient_id
+     WHERE n.status IN ('approved', 'sent')
+       AND n.demo = 0
+       AND (p.user_id IS NULL OR (p.opted_out = 0 AND p.banned = 0 AND p.demo = 0))
+       AND NOT EXISTS (
+         SELECT 1 FROM notes s
+         WHERE s.sender_id = n.recipient_id
+           AND s.status IN ('pending', 'approved', 'sent')
+           AND s.demo = 0
+       )`
   const sql = again
     ? `${base} ORDER BY n.recipient_id`
     : `${base}
@@ -415,6 +429,12 @@ export async function submitSendDmCompose(
       (o: { value: string }) => o.value === 'yes'
     )
     plan = { mode: 'group', group, again, body }
+  }
+
+  // An empty group should say so on the compose screen, not walk into a
+  // confirmation that reads "you are sending 0 people".
+  if (Object.keys(errors).length === 0 && plan.mode === 'group') {
+    if ((await planRecipients(env, plan)).length === 0) errors.block_dm_group = M.sendDmNobody
   }
 
   if (Object.keys(errors).length > 0) return { response_action: 'errors', errors }

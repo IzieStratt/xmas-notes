@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import {
   BODY_MAX,
   composeView,
   confirmBlocks,
   groupLabel,
+  groupRecipients,
   nameList,
   parsePlan,
   planMeta,
@@ -214,6 +216,125 @@ describe('limits and labels', () => {
   test('the only group resolves to its label, an unknown key falls back to itself', () => {
     expect(groupLabel('received_no_send')).toBe(M.sendDmGroupReceivedNoSend)
     expect(groupLabel('nonsense')).toBe('nonsense')
+  })
+})
+
+// Just enough of D1's surface for a real in-memory SQLite database to stand
+// in for it while the group query runs.
+function d1Shim(sqlite: Database): any {
+  return {
+    prepare(sql: string) {
+      let params: unknown[] = []
+      const stmt: any = {
+        bind(...p: unknown[]) {
+          params = p
+          return stmt
+        },
+        async all() {
+          return { results: sqlite.query(sql).all(...(params as any[])) }
+        },
+        async run() {
+          sqlite.query(sql).run(...(params as any[]))
+          return { meta: {} }
+        },
+      }
+      return stmt
+    },
+  }
+}
+
+describe('who the group includes', () => {
+  const setup = () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run(
+      `CREATE TABLE notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sender_id TEXT NOT NULL,
+        recipient_id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL,
+        demo INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    sqlite.run(
+      `CREATE TABLE people (
+        user_id TEXT PRIMARY KEY,
+        opted_out INTEGER NOT NULL DEFAULT 0,
+        banned INTEGER NOT NULL DEFAULT 0,
+        demo INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    sqlite.run(
+      `CREATE TABLE admin_dms (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        admin_id TEXT NOT NULL,
+        recipient_id TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'direct',
+        group_key TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL,
+        dm_channel TEXT NOT NULL,
+        dm_ts TEXT NOT NULL,
+        review_channel TEXT NOT NULL,
+        review_ts TEXT NOT NULL,
+        thread_ts TEXT NOT NULL DEFAULT '',
+        retracted_at TEXT,
+        created_at TEXT NOT NULL
+      )`
+    )
+    const note = (sender: string, recipient: string, status: string, demo = 0) =>
+      sqlite
+        .prepare(
+          'INSERT INTO notes (sender_id, recipient_id, body, status, demo) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run(sender, recipient, 'x', status, demo)
+    // R1: approved (the normal state before Christmas Day) and sent nothing.
+    note('X1', 'R1', 'approved')
+    // R2: already delivered, sent nothing.
+    note('X2', 'R2', 'sent')
+    // R3: got an approved note, but has a pending note of their own.
+    note('X3', 'R3', 'approved')
+    note('R3', 'X1', 'pending')
+    // R4: got an approved note; their only attempt was rejected.
+    note('X4', 'R4', 'approved')
+    note('R4', 'X1', 'rejected')
+    // R5: only a pending note, not approved yet.
+    note('X5', 'R5', 'pending')
+    // R6 opted out, R7 is banned.
+    note('X6', 'R6', 'approved')
+    sqlite.prepare('INSERT INTO people (user_id, opted_out) VALUES (?, 1)').run('R6')
+    note('X7', 'R7', 'approved')
+    sqlite.prepare('INSERT INTO people (user_id, banned) VALUES (?, 1)').run('R7')
+    // R8: demo note, not a real one.
+    note('X8', 'R8', 'approved', 1)
+    // R9: already DMed about this group.
+    note('X9', 'R9', 'approved')
+    sqlite
+      .prepare(
+        `INSERT INTO admin_dms (admin_id, recipient_id, mode, group_key, body, dm_channel, dm_ts, review_channel, review_ts, created_at)
+         VALUES ('ADMIN', 'R9', 'group', 'received_no_send', 'x', 'D', '1', 'C', '1', 't')`
+      )
+      .run()
+    // R10: got a real approved note; their only sent note was a demo one.
+    note('X10', 'R10', 'approved')
+    note('R10', 'X1', 'sent', 1)
+    return { sqlite, env: { DB: d1Shim(sqlite) } as any }
+  }
+
+  test('approved notes count before Christmas, pending/rejected/demo do not', async () => {
+    const { env } = setup()
+    const ids = await groupRecipients(env, 'received_no_send', false)
+    expect(ids.sort()).toEqual(['R1', 'R10', 'R2', 'R4'])
+  })
+
+  test('ticking "already messaged" brings back the ones this group DMed before', async () => {
+    const { env } = setup()
+    const ids = await groupRecipients(env, 'received_no_send', true)
+    expect(ids.sort()).toEqual(['R1', 'R10', 'R2', 'R4', 'R9'])
+  })
+
+  test('an unknown group key matches nobody', async () => {
+    const { env } = setup()
+    expect(await groupRecipients(env, 'nonsense', true)).toEqual([])
   })
 })
 
