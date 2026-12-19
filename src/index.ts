@@ -102,18 +102,6 @@ export default {
       })
     }
 
-    // Temporary signed diagnostic route: list admin DMs.
-    if (request.method === 'POST' && url.pathname === '/internal/admin-dm-list') {
-      const raw = await request.text()
-      if (!(await verifyRequest(request, env, raw))) {
-        return new Response('invalid signature', { status: 401 })
-      }
-      const rows = await env.DB.prepare(
-        'SELECT id, admin_id, recipient_id, mode, group_key, dm_channel, dm_ts, review_ts, thread_ts, retracted_at, created_at, substr(body, 1, 48) AS body_start FROM admin_dms ORDER BY id'
-      ).all()
-      return new Response(JSON.stringify({ rows: rows.results }), { headers: JSON_HEADERS })
-    }
-
     // Slash commands post a plain form, not the JSON payload envelope.
     if (request.method === 'POST' && url.pathname === '/slack/commands') {
       const raw = await request.text()
