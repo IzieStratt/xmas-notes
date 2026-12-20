@@ -53,7 +53,7 @@ import { previewText } from './render'
 import { clearBan, countOptedOut, ensurePerson, listBanned, listDemoMembers, listOptedOut, setBanned, setIsAdmin } from './people'
 import { clearReviewerCache, isOwner, isAdmin, reviewChannelMembers } from './roles'
 import { recentAudit, writeAudit } from './audit'
-import { allSettings, isOn, parseAllowList, setSettings } from './settings'
+import { allSettings, clearSettingsCache, isOn, parseAllowList, setSettings } from './settings'
 import {
   createCanvas,
   editCanvas,
@@ -1184,31 +1184,117 @@ export async function statsMarkdown(env: Env): Promise<string> {
   ].join('\n')
 }
 
-export async function runStatsCanvas(env: Env, actorId: string): Promise<void> {
-  const md = await statsMarkdown(env)
-  const dm = await openDm(env, actorId)
-  const saved: string = (await allSettings(env.DB)).stats_canvas_url ?? ''
-  // A saved URL means one shared canvas that gets rewritten, not a new one
-  // every click. The id is the last path segment.
-  const canvasId = saved.split('/').filter(Boolean).pop() ?? ''
+// Stats canvas updates and the admin button share one D1 lock, so two clicks
+// (or the cron and a click) can never create two canvases or edit the same
+// canvas out of order. With the lock held, the saved canvas is edited in
+// place; only if none exists yet is one created.
+const CANVAS_LOCK_KEY = 'stats_canvas_lock'
+const CANVAS_LOCK_MS = 30_000
+const CANVAS_FAIL_BACKOFF_MS = 10 * 60_000
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function takeCanvasLock(env: Env): Promise<boolean> {
+  const now = new Date().toISOString()
+  const stale = new Date(Date.now() - CANVAS_LOCK_MS).toISOString()
+  const res = await env.DB
+    .prepare(
+      `INSERT INTO settings (key, value) VALUES ('${CANVAS_LOCK_KEY}', ?1)
+       ON CONFLICT(key) DO UPDATE SET value = ?1 WHERE settings.value < ?2 OR settings.value = ''`
+    )
+    .bind(now, stale)
+    .run()
+  return (res.meta?.changes ?? 0) > 0
+}
+
+async function releaseCanvasLock(env: Env): Promise<void> {
+  await env.DB.prepare("UPDATE settings SET value = '' WHERE key = ?1")
+    .bind(CANVAS_LOCK_KEY)
+    .run()
+    .catch(() => {})
+}
+
+export interface StatsCanvasSync {
+  created: boolean
+  changed: boolean
+  url: string
+  md: string
+  hash: string
+}
+
+export async function syncStatsCanvas(
+  env: Env,
+  opts: { waitMs?: number; respectBackoff?: boolean } = {}
+): Promise<StatsCanvasSync | null> {
+  let locked = false
+  const deadline = Date.now() + (opts.waitMs ?? 0)
+  for (;;) {
+    locked = await takeCanvasLock(env)
+    if (locked || Date.now() >= deadline) break
+    await sleep(120)
+  }
+  if (!locked) return null
   try {
+    clearSettingsCache()
+    const settings = await allSettings(env.DB)
+    const md = await statsMarkdown(env)
+    const hash = statsHash(md)
+    const saved: string = settings.stats_canvas_url ?? ''
+    const canvasId = saved.split('/').filter(Boolean).pop() ?? ''
     if (canvasId) {
+      if (hash === settings.stats_canvas_hash) {
+        return { created: false, changed: false, url: saved, md, hash }
+      }
+      if (
+        opts.respectBackoff &&
+        settings.stats_canvas_attempt_hash === hash &&
+        settings.stats_canvas_attempt_at &&
+        Date.now() - Date.parse(settings.stats_canvas_attempt_at) < CANVAS_FAIL_BACKOFF_MS
+      ) {
+        return { created: false, changed: false, url: saved, md, hash }
+      }
+      await setSettings(env.DB, {
+        stats_canvas_attempt_hash: hash,
+        stats_canvas_attempt_at: new Date().toISOString(),
+      })
       await editCanvas(env, canvasId, md)
-      await setSettings(env.DB, { stats_canvas_hash: statsHash(md) })
-      await postMessage(env, { channel: dm, text: fmt(M.statsCanvasLink, { url: saved }) })
-      return
+      await setSettings(env.DB, { stats_canvas_hash: hash })
+      return { created: false, changed: true, url: saved, md, hash }
     }
     const id = await createCanvas(env, M.statsCanvasTitle.replace('{app}', M.homeTitle), md)
     const url = `https://app.slack.com/docs/${id}`
-    await setSettings(env.DB, { stats_canvas_url: url, stats_canvas_hash: statsHash(md) })
-    await postMessage(env, {
-      channel: dm,
-      text: fmt(M.statsCanvasLink, { url }),
+    await setSettings(env.DB, {
+      stats_canvas_url: url,
+      stats_canvas_hash: hash,
+      stats_canvas_attempt_hash: '',
+      stats_canvas_attempt_at: '',
     })
+    return { created: true, changed: true, url, md, hash }
+  } finally {
+    await releaseCanvasLock(env)
+  }
+}
+
+export async function runStatsCanvas(env: Env, actorId: string): Promise<void> {
+  const dm = await openDm(env, actorId)
+  try {
+    const res = await syncStatsCanvas(env, { waitMs: 1200 })
+    if (res) {
+      await postMessage(env, { channel: dm, text: fmt(M.statsCanvasLink, { url: res.url }) })
+      return
+    }
+    const md = await statsMarkdown(env)
+    await postMessage(env, { channel: dm, text: `${M.statsCanvasFallback}\n\n${md}` })
   } catch (err) {
     console.error('canvas failed', String(err))
-    await postMessage(env, { channel: dm, text: `${M.statsCanvasFallback}\n\n${md}` })
+    try {
+      const md = await statsMarkdown(env)
+      await postMessage(env, { channel: dm, text: `${M.statsCanvasFallback}\n\n${md}` })
+    } catch (inner) {
+      console.error('canvas fallback failed', String(inner))
+    }
   }
 }
 

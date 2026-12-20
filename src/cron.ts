@@ -9,7 +9,7 @@ import { revealFeedNote } from './feed'
 import { logDebug } from './debug'
 import { demoLog, demoState, virtualNow } from './demo'
 import { refreshDigest } from './digest'
-import { statsHash, statsMarkdown } from './admin'
+import { syncStatsCanvas } from './admin'
 import { editCard, repairCardBlocks } from './flow-review'
 import { cardInfoFor, postCardToReview, reviewsNotes } from './flow-send'
 import { DELIVERY_DAY, FIRST_MIDNIGHT_MS, LAST_MIDNIGHT_MS, localMidnightUTC } from './time'
@@ -37,7 +37,7 @@ import { getPerson } from './people'
 import { buildDeliveryMessages } from './delivery'
 import { imageUrlsForNotes, pruneImages } from './images'
 import { allSettings, clearSettingsCache, getIsoSetting, isOn, setSettings } from './settings'
-import { deleteMessage, editCanvas, openDm, postMessage } from './slack'
+import { deleteMessage, openDm, postMessage } from './slack'
 import { drainDmQueue } from './senddm'
 import { nudgeDecision, nudgeText } from './reviewers'
 import { actions, button, section } from './blocks'
@@ -715,35 +715,14 @@ async function nudgeReviewQueue(env: Env, now: Date, budget: CronBudget): Promis
 }
 
 // --- keep the stats canvas current: rewrite only when the numbers change ---
-
-const CANVAS_RETRY_MS = 10 * 60_000
+// syncStatsCanvas takes a D1 lock and only edits the saved canvas in place;
+// a failed edit backs off for 10 minutes.
 
 async function updateStatsCanvas(env: Env): Promise<void> {
   const settings = await allSettings(env.DB)
-  const url = settings.stats_canvas_url ?? ''
-  if (!url) return
-  const canvasId = url.split('/').filter(Boolean).pop() ?? ''
-  if (!canvasId) return
-
-  const md = await statsMarkdown(env)
-  const hash = statsHash(md)
-  if (hash === settings.stats_canvas_hash) return
-
-  // A failing canvas (deleted, permission) is retried at most every 10 min.
-  if (
-    settings.stats_canvas_attempt_hash === hash &&
-    settings.stats_canvas_attempt_at &&
-    Date.now() - Date.parse(settings.stats_canvas_attempt_at) < CANVAS_RETRY_MS
-  ) {
-    return
-  }
-  await setSettings(env.DB, {
-    stats_canvas_attempt_hash: hash,
-    stats_canvas_attempt_at: new Date().toISOString(),
-  })
+  if (!settings.stats_canvas_url) return
   try {
-    await editCanvas(env, canvasId, md)
-    await setSettings(env.DB, { stats_canvas_hash: hash })
+    await syncStatsCanvas(env, { respectBackoff: true })
   } catch (err) {
     console.error('stats canvas update failed', String(err))
   }
