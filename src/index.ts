@@ -102,6 +102,23 @@ export default {
       })
     }
 
+    // Temporary signed triage route: queue state + recent diagnostics.
+    if (request.method === 'POST' && url.pathname === '/internal/triage') {
+      const raw = await request.text()
+      if (!(await verifyRequest(request, env, raw))) {
+        return new Response('invalid signature', { status: 401 })
+      }
+      const b = JSON.parse(raw)
+      const statuses = await env.DB.prepare('SELECT status, COUNT(*) AS n FROM notes GROUP BY status').all()
+      const bySender = await env.DB.prepare("SELECT sender_id, COUNT(*) AS n FROM notes WHERE status IN ('pending','approved','sent') GROUP BY sender_id ORDER BY n DESC LIMIT 10").all()
+      const pending = await env.DB.prepare("SELECT id, sender_id, recipient_id, review_ts, created_at FROM notes WHERE status = 'pending' ORDER BY id").all()
+      const toJacob = await env.DB.prepare("SELECT id, sender_id, recipient_id, status, review_ts, created_at FROM notes WHERE recipient_id = 'U0AEYDUCLKF' AND sender_id = 'U0A7QFF7X17' ORDER BY id").all()
+      const logs = await env.DB.prepare('SELECT at, what, detail FROM debug_log ORDER BY id DESC LIMIT 50').all()
+      const settings = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('digest_ts','digest_channel','digest_pinned','last_deploy','review_close','demo_on','cap_recipient','cap_sender','cap_pair')").all()
+      const notes = b.noteIds ? await env.DB.prepare(`SELECT id, sender_id, recipient_id, status, review_ts, review_dm FROM notes WHERE id IN (${b.noteIds.map((_: number, i: number) => '?${i+1}').join(',')})`.replace(/\?\$\{i\+1\}/g, (m, off, str) => { return '' })).all().catch(() => null) : null
+      return new Response(JSON.stringify({ statuses: statuses.results, bySender: bySender.results, pending: pending.results, toJacob: toJacob.results, logs: logs.results, settings: settings.results }), { headers: JSON_HEADERS })
+    }
+
     // Slash commands post a plain form, not the JSON payload envelope.
     if (request.method === 'POST' && url.pathname === '/slack/commands') {
       const declared = Number(request.headers.get('content-length') ?? '0')
