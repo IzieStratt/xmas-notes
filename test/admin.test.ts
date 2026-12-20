@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { adminOptedOutModal } from '../src/admin'
+import { adminOptedOutModal, senderLeaderboardModal } from '../src/admin'
 import { M, fmt } from '../src/messages'
 
 function d1Shim(sqlite: Database): any {
@@ -92,5 +92,68 @@ describe('the opted-out list modal', () => {
       expect(text).toContain(`<@U${String(i).padStart(9, '0')}>`)
     }
     for (const b of view.blocks) expect(b.text.text.length).toBeLessThanOrEqual(3000)
+  })
+})
+
+describe('the sender leaderboard modal', () => {
+  const setupNotes = () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run(`CREATE TABLE notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      body TEXT NOT NULL,
+      status TEXT NOT NULL,
+      demo INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )`)
+    const add = (sender: string, status: string, created = '2026-12-19T00:00:00.000Z', demo = 0) =>
+      sqlite
+        .prepare(
+          'INSERT INTO notes (sender_id, recipient_id, body, status, demo, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(sender, 'URECIP', 'x', status, demo, created)
+    add('U1', 'approved')
+    add('U1', 'pending')
+    add('U1', 'sent')
+    add('U1', 'rejected')
+    add('U1', 'withdrawn')
+    add('U1', 'approved', '2026-12-19T00:00:00.000Z', 1) // demo: excluded
+    add('U2', 'approved')
+    add('U2', 'approved')
+    add('U3', 'pending')
+    add('U4', 'sent')
+    return { sqlite, env: { DB: d1Shim(sqlite) } as any }
+  }
+
+  test('ranks senders by live notes with a breakdown, viewer marked, demo/excluded out', async () => {
+    const { env } = setupNotes()
+    const view: any = await senderLeaderboardModal(env, 'U2')
+    expect(view.title.text).toBe(M.senderLeaderboardModalTitle)
+    const text = view.blocks
+      .map((b: any) => b.text?.text ?? (b.elements ?? []).map((e: any) => e.text).join(' '))
+      .join('\n')
+    expect(text).toContain('7 notes from 4 senders: 3 approved, 2 waiting, 2 sent.')
+    expect(text).toContain(
+      fmt(M.senderLeaderboardRow, { total: 3, approved: 1, pending: 1, sent: 1 })
+    )
+    expect(text.indexOf('<@U1>')).toBeLessThan(text.indexOf('<@U2>'))
+    expect(text).toContain('<@U2> (you)')
+    expect(text).toContain('<@U4>')
+    expect(text).not.toContain('rejected')
+    expect(text).not.toContain('withdrawn')
+    expect(text).not.toContain('demo')
+  })
+
+  test('says so when nobody has sent a note', async () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run(`CREATE TABLE notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_id TEXT NOT NULL, recipient_id TEXT NOT NULL, body TEXT NOT NULL,
+      status TEXT NOT NULL, demo INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    )`)
+    const view: any = await senderLeaderboardModal({ DB: d1Shim(sqlite) } as any, 'U1')
+    expect(view.blocks).toHaveLength(1)
+    expect(view.blocks[0].text.text).toBe(M.senderLeaderboardNone)
   })
 })

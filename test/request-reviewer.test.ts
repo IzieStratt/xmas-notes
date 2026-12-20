@@ -115,7 +115,16 @@ const posts = (calls: { method: string; body: any }[]) =>
   calls
     .filter((c) => c.method === 'chat.postMessage')
     .map((c) => c.body)
-    .filter((b) => !JSON.stringify(b.blocks ?? '').includes(M.digestButton))
+    .filter(
+      (b) =>
+        !(
+          b.channel === 'C_REV' &&
+          typeof b.text === 'string' &&
+          (b.text === M.digestZero ||
+            /^\d+ notes? waiting for review$/.test(b.text) ||
+            /^\d+ notes waiting for review$/.test(b.text))
+        )
+    )
 
 describe('who the sender may ask to review', () => {
   test('the sender themselves is fine', async () => {

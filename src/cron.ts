@@ -10,7 +10,7 @@ import { logDebug } from './debug'
 import { demoLog, demoState, virtualNow } from './demo'
 import { refreshDigest } from './digest'
 import { statsHash, statsMarkdown } from './admin'
-import { editCard } from './flow-review'
+import { editCard, repairCardBlocks } from './flow-review'
 import { cardInfoFor, postCardToReview, reviewsNotes } from './flow-send'
 import { DELIVERY_DAY, FIRST_MIDNIGHT_MS, LAST_MIDNIGHT_MS, localMidnightUTC } from './time'
 import { M, fmt } from './messages'
@@ -22,6 +22,7 @@ import {
   getNote,
   holdNote,
   listNotesDueFor,
+  listDirtyCards,
   listPendingHeldNotes,
   listPendingWithoutCard,
   listRecipientsDue,
@@ -36,7 +37,7 @@ import { getPerson } from './people'
 import { buildDeliveryMessages } from './delivery'
 import { imageUrlsForNotes, pruneImages } from './images'
 import { allSettings, clearSettingsCache, getIsoSetting, isOn, setSettings } from './settings'
-import { addPin, deleteMessage, editCanvas, openDm, postMessage } from './slack'
+import { deleteMessage, editCanvas, openDm, postMessage } from './slack'
 import { drainDmQueue } from './senddm'
 import { nudgeDecision, nudgeText } from './reviewers'
 import { actions, button, section } from './blocks'
@@ -74,6 +75,7 @@ export async function runCron(env: Env): Promise<void> {
   const steps: [string, (env: Env, now: Date, budget: CronBudget) => Promise<void>, Date][] = [
     ['up', announceUp, real],
     ['repair', repairMissingCards, real],
+    ['cards', repairDirtyCards, real],
     ['release', releaseStuckRequests, real],
     ['hold', holdClosedReviews, now],
     ['tz', warmTimezones, real],
@@ -134,10 +136,16 @@ async function announceUp(env: Env, now: Date): Promise<void> {
 
 // --- a card that never posted: the note would sit pending and invisible ---
 
-async function repairMissingCards(env: Env, now: Date): Promise<void> {
-  const cutoff = new Date(now.getTime() - 10 * 60_000).toISOString()
-  const stuck = await listPendingWithoutCard(env.DB, cutoff, 5)
+async function repairMissingCards(
+  env: Env,
+  now: Date,
+  budget: CronBudget = { left: 30 }
+): Promise<void> {
+  const cutoff = new Date(now.getTime() - 2 * 60_000).toISOString()
+  const stuck = await listPendingWithoutCard(env.DB, cutoff, 8)
   for (const note of stuck) {
+    if (budget.left < 4) break
+    budget.left -= 3
     try {
       // Claim the repair so two runs cannot both post a card for one note.
       const claimed = await env.DB
@@ -156,6 +164,35 @@ async function repairMissingCards(env: Env, now: Date): Promise<void> {
         .prepare("UPDATE notes SET review_ts = NULL WHERE id = ?1 AND review_ts LIKE 'posting:%'")
         .bind(note.id)
         .run()
+    }
+  }
+}
+
+// --- cards left stale by a failed edit ---
+// Approving/rejecting edits the review card; if that Slack call failed (rate
+// limit, blip) the note's real status moved on but the card still showed
+// approve/deny buttons. editCard flags the row card_dirty; here the card is
+// rebuilt from the status itself, a few per tick.
+
+export async function repairDirtyCards(
+  env: Env,
+  _now: Date,
+  budget: CronBudget = { left: 20 }
+): Promise<void> {
+  if (budget.left < 4) return
+  const cards = await listDirtyCards(env.DB, 4)
+  for (const note of cards) {
+    if (budget.left < 4) break
+    budget.left -= 3
+    try {
+      const fresh = await getNote(env.DB, note.id)
+      if (!fresh) continue
+      await editCard(env, fresh, await repairCardBlocks(env, fresh))
+    } catch (err) {
+      console.error('dirty card repair failed', String(err))
+      await logDebug(env.DB, 'dirty card repair failed', `note ${note.id} ${String(err)}`).catch(
+        () => {}
+      )
     }
   }
 }
@@ -718,13 +755,7 @@ async function updateStatsCanvas(env: Env): Promise<void> {
 // retries a pin that failed earlier, so the anchor appears without reposting.
 
 async function ensureDigest(env: Env): Promise<void> {
-  const settings = await allSettings(env.DB)
-  if (!settings.digest_ts) {
-    await refreshDigest(env)
-    return
-  }
-  if (settings.digest_pinned === '1' || !settings.digest_channel) return
-  await addPin(env, settings.digest_channel, settings.digest_ts)
-    .then(() => setSettings(env.DB, { digest_pinned: '1' }))
-    .catch((err) => console.error('digest pin retry failed', String(err)))
+  // Cheap when nothing changed (the digest compares a signature and skips),
+  // and it heals a stale count or a missing pin after any dropped refresh.
+  await refreshDigest(env)
 }

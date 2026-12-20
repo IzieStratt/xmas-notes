@@ -20,6 +20,7 @@ const DEFAULTS: Record<string, string> = {
   digest_ts: '',
   digest_channel: '',
   digest_pinned: '',
+  digest_sig: '',
   stats_canvas_url: '',
   queue_nudge: '1',
   nudge_last_at: '',

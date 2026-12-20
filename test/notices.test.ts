@@ -40,3 +40,50 @@ describe('review-channel notices', () => {
     )
   })
 })
+
+describe('Slack rate-limit retry', () => {
+  test('rides out a short 429 and returns the retried result', async () => {
+    let calls = 0
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () => {
+      calls += 1
+      if (calls === 1) {
+        return new Response('rate limited', {
+          status: 429,
+          headers: { 'retry-after': '0.01' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, ts: '555.1' }), { status: 200 })
+    }) as any
+    try {
+      const ts = await postMessage({ SLACK_BOT_TOKEN: 'x' } as any, {
+        channel: 'C1',
+        text: 'hello',
+      })
+      expect(ts).toBe('555.1')
+      expect(calls).toBe(2)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  test('a long Retry-After is surfaced instead of sleeping the request open', async () => {
+    let calls = 0
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () => {
+      calls += 1
+      return new Response('rate limited', {
+        status: 429,
+        headers: { 'retry-after': '30' },
+      })
+    }) as any
+    try {
+      await expect(
+        postMessage({ SLACK_BOT_TOKEN: 'x' } as any, { channel: 'C1', text: 'hello' })
+      ).rejects.toThrow()
+      expect(calls).toBe(1)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})

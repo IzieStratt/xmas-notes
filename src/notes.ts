@@ -41,6 +41,7 @@ export interface Note {
   // Who the sender asked to review it (admins and reviewers only). Missing on
   // a database that predates migration 0016.
   reviewer_id?: string | null
+  card_dirty?: number
 }
 
 // Caps count only pending, approved and sent.
@@ -114,6 +115,38 @@ export async function clearRequestedReviewer(db: D1Database, id: number): Promis
       // No column (0016 never ran) means there was nothing to clear.
       if (!/no such column/i.test(String(err))) throw err
     })
+}
+
+// A failed review-card edit is remembered so the cron can rebuild the card
+// from the note's actual status instead of leaving stale approve/deny buttons.
+// The column is added on demand if migration 0017 has not run.
+export async function setCardDirty(db: D1Database, id: number, dirty: boolean): Promise<void> {
+  const write = () =>
+    db.prepare('UPDATE notes SET card_dirty = ?2 WHERE id = ?1').bind(id, dirty ? 1 : 0).run()
+  try {
+    await write()
+  } catch (err) {
+    if (!/no such column/i.test(String(err))) return
+    await db
+      .prepare('ALTER TABLE notes ADD COLUMN card_dirty INTEGER NOT NULL DEFAULT 0')
+      .run()
+      .catch(() => {})
+    await write().catch(() => {})
+  }
+}
+
+export async function listDirtyCards(db: D1Database, limit = 5): Promise<Note[]> {
+  try {
+    const rows = await db
+      .prepare(
+        "SELECT * FROM notes WHERE card_dirty = 1 AND status != 'sent' AND review_ts IS NOT NULL AND review_ts NOT LIKE 'posting:%' ORDER BY id ASC LIMIT ?1"
+      )
+      .bind(limit)
+      .all<Note>()
+    return rows.results ?? []
+  } catch {
+    return []
+  }
 }
 
 export async function setSenderTs(db: D1Database, id: number, ts: string): Promise<void> {
@@ -400,7 +433,7 @@ export async function oldestPendingCard(
 ): Promise<{ id: number; review_ts: string } | null> {
   return db
     .prepare(
-      "SELECT id, review_ts FROM notes WHERE status = 'pending' AND review_ts IS NOT NULL AND review_ts NOT LIKE 'posting:%' AND (review_channel IS NULL OR review_channel LIKE 'C%') ORDER BY id ASC LIMIT 1"
+      "SELECT id, review_ts FROM notes WHERE status = 'pending' AND review_ts IS NOT NULL AND review_ts NOT LIKE 'posting:%' AND review_redacted = 0 AND (review_channel IS NULL OR review_channel LIKE 'C%') ORDER BY id ASC LIMIT 1"
     )
     .first<{ id: number; review_ts: string }>()
 }

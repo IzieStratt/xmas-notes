@@ -173,6 +173,7 @@ async function adminPage(env: Env): Promise<Block[]> {
       ...reviewButton,
       button({ action_id: 'admin_numbers', text: M.adminNumbers }),
       button({ action_id: 'reviewer_leaderboard', text: M.leaderboardButton }),
+      button({ action_id: 'admin_sender_leaderboard', text: M.senderLeaderboardButton }),
       button({ action_id: 'admin_stats_canvas', text: M.statsCanvasButton })
     ),
     actions(

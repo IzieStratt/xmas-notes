@@ -271,6 +271,11 @@ export default {
   adminSendDm: "send dm",
   adminAudit: "audit log",
   adminNumbers: "crunchin' those: NUMBERS",
+  senderLeaderboardButton: "Sender leaderboard",
+  senderLeaderboardModalTitle: "Sender leaderboard",
+  senderLeaderboardNone: "no notes sent yet.",
+  senderLeaderboardRow: "{total} notes ({approved} approved, {pending} waiting, {sent} sent)",
+  senderLeaderboardTotal: "{total} notes from {people} senders: {approved} approved, {pending} waiting, {sent} sent.",
   errNotAdmin: "im sorry - ur not an admin.",
   // --- admin settings modal ---
   settingsModalTitle: "Settings",

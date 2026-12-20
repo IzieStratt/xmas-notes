@@ -14,6 +14,7 @@ import {
   adminPermissionsModal,
   adminRolesModal,
   adminScheduleModal,
+  senderLeaderboardModal,
   mailboxClearConfirm,
   submitAdminMailbox,
   submitEraseAll,
@@ -221,6 +222,8 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openView(env, actor, await adminAuditModal(env), trigger)
     case 'admin_numbers':
       return openView(env, actor, await adminNumbersModal(env), trigger)
+    case 'admin_sender_leaderboard':
+      return openView(env, actor, await senderLeaderboardModal(env, actor), trigger)
     case 'admin_demo':
       return openView(env, actor, await adminDemoModal(env), trigger)
     case 'admin_demo_on':

@@ -26,6 +26,7 @@ describe('modal titles fit Slack’s 24 char limit', () => {
     M.bansModalTitle,
     M.auditModalTitle,
     M.numbersModalTitle,
+    M.senderLeaderboardModalTitle,
   ]
   for (const title of titles) {
     test(`"${title}" is at most 24 chars`, () => {

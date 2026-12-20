@@ -1,18 +1,18 @@
-// The review channel keeps one pinned digest message. Slack has no message
-// that sticks to the bottom, so we delete the previous digest, post a new one
-// with the pending count and a link button to the oldest pending card, pin it,
-// and store the new ts. Refreshed whenever the queue changes, and bootstrapped
-// once by the cron when no digest exists yet (an empty queue never changes).
+// The review channel keeps one pinned digest message: the number of notes
+// waiting and a link to the oldest actionable card. It is edited in place
+// with chat.update on every queue change (one Slack call, the pin stays put)
+// instead of being deleted and reposted, which used to pile up pins and blow
+// through Slack's per-channel rate limit during a rush of approvals.
 //
 // Refreshes are chained on a module-level promise so two queue changes in the
-// same isolate cannot interleave into two pinned digests.
+// same isolate cannot interleave; a short D1 lock keeps other isolates out.
 
 import type { Env } from './config'
 import { actions, button, section, type Block } from './blocks'
 import { M, fmt } from './messages'
-import { listPendingNotes } from './notes'
+import { listPendingNotes, type Note } from './notes'
 import { allSettings, clearSettingsCache, setSettings } from './settings'
-import { addPin, deleteMessage, postMessage } from './slack'
+import { SlackApiError, addPin, postMessage, updateMessage } from './slack'
 
 export function permalink(channel: string, ts: string): string {
   return `https://slack.com/archives/${channel}/p${ts.replace('.', '')}`
@@ -24,8 +24,38 @@ function digestText(count: number): string {
   return fmt(M.digestN, { n: count })
 }
 
+// The oldest note with a real, clickable card in the review channel. Skips
+// a repair still in flight ('posting:...'), a DM card (no channel link) and
+// a redacted status line (the note's card lives in reviewers' DMs).
+function oldestCard(pending: Note[], env: Env): Note | undefined {
+  return pending.find(
+    (note) =>
+      !!note.review_ts &&
+      !note.review_ts.startsWith('posting:') &&
+      note.review_redacted !== 1 &&
+      (note.review_channel ?? env.REVIEW_CHANNEL_ID) === env.REVIEW_CHANNEL_ID
+  )
+}
+
+function digestBlocks(pending: Note[], env: Env): Block[] {
+  const blocks: Block[] = [section(digestText(pending.length))]
+  const oldest = oldestCard(pending, env)
+  if (oldest?.review_ts) {
+    blocks.push(
+      actions(
+        button({
+          action_id: 'digest_open',
+          text: M.digestButton,
+          url: permalink(env.REVIEW_CHANNEL_ID, oldest.review_ts),
+        })
+      )
+    )
+  }
+  return blocks
+}
+
 // A D1-backed lock: only one isolate may rebuild the digest at a time, so two
-// of them cannot both post and leave two pinned messages.
+// of them cannot both post.
 const LOCK_KEY = 'digest_lock'
 const LOCK_MS = 30_000
 
@@ -46,83 +76,81 @@ async function releaseLock(env: Env): Promise<void> {
   await env.DB.prepare("UPDATE settings SET value = '' WHERE key = ?1").bind(LOCK_KEY).run()
 }
 
-async function buildDigest(env: Env): Promise<void> {
-  const pending = await listPendingNotes(env.DB)
-  const blocks: Block[] = [section(digestText(pending.length))]
-  // The oldest one that has a card: a note whose card never posted must not
-  // take the button away from everything queued behind it.
-  // Skips a repair still in flight ('posting:...') and a card that lives in
-  // a DM, whose ts is no link into the review channel.
-  const oldest = pending.find(
-    (note) =>
-      !!note.review_ts &&
-      !note.review_ts.startsWith('posting:') &&
-      (note.review_channel ?? env.REVIEW_CHANNEL_ID) === env.REVIEW_CHANNEL_ID
-  )
-  if (oldest?.review_ts) {
-    blocks.push(
-      actions(
-        button({
-          action_id: 'digest_open',
-          text: M.digestButton,
-          url: permalink(env.REVIEW_CHANNEL_ID, oldest.review_ts),
-        })
-      )
-    )
+async function pinDigest(env: Env, channel: string, ts: string): Promise<string> {
+  try {
+    await addPin(env, channel, ts)
+    return '1'
+  } catch (err) {
+    console.error('digest pin failed', String(err))
+    return ''
   }
+}
 
-  // Read past the cache: another isolate may have replaced the digest since
-  // this one last looked, and deleting a stale ts leaves two pinned.
+async function buildDigest(env: Env): Promise<void> {
+  // Read past the cache: another isolate may have moved the digest since this
+  // one last looked.
   clearSettingsCache()
   const settings = await allSettings(env.DB)
+  const pending = await listPendingNotes(env.DB)
+  const blocks = digestBlocks(pending, env)
+  const text = digestText(pending.length)
+  const oldest = oldestCard(pending, env)
+  const sig = `${pending.length}|${oldest?.review_ts ?? ''}`
   const oldTs = settings.digest_ts
   const oldChannel = settings.digest_channel
 
-  // Spec order: delete the previous digest, then post and pin the new one.
   if (oldTs && oldChannel) {
-    await deleteMessage(env, oldChannel, oldTs).catch(() => {
-      // Already gone: nothing to clean up.
-    })
+    if (settings.digest_sig === sig && settings.digest_pinned === '1') return
+    try {
+      await updateMessage(env, oldChannel, oldTs, { text, blocks })
+      await setSettings(env.DB, { digest_sig: sig })
+      if (settings.digest_pinned !== '1') {
+        const pinned = await pinDigest(env, oldChannel, oldTs)
+        await setSettings(env.DB, { digest_pinned: pinned })
+      }
+      return
+    } catch (err) {
+      const code = err instanceof SlackApiError ? err.slackError : ''
+      // A transient failure (rate limit, outage): keep the old digest and let
+      // the next refresh or the cron retry. Only a deleted/stale message is
+      // replaced with a fresh post.
+      if (code !== 'message_not_found' && code !== 'channel_not_found') throw err
+    }
   }
-  const text = digestText(pending.length)
-  let ts: string
-  try {
-    ts = await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text, blocks })
-  } catch (err) {
-    // The old one is already gone: forget it, or ensureDigest would think a
-    // digest exists and never rebuild one.
-    await setSettings(env.DB, { digest_ts: '', digest_channel: '', digest_pinned: '' }).catch(
-      () => {}
-    )
-    throw err
-  }
-  // A failed pin (missing pins:write, say) must not abort: the digest is
-  // already posted, digest_pinned stays '' and the cron retries the pin.
-  const pinned = await addPin(env, env.REVIEW_CHANNEL_ID, ts)
-    .then(() => true)
-    .catch((err) => {
-      console.error('digest pin failed', String(err))
-      return false
-    })
+
+  const ts = await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text, blocks })
+  const pinned = await pinDigest(env, env.REVIEW_CHANNEL_ID, ts)
   await setSettings(env.DB, {
     digest_ts: ts,
     digest_channel: env.REVIEW_CHANNEL_ID,
-    digest_pinned: pinned ? '1' : '',
+    digest_pinned: pinned,
+    digest_sig: sig,
   })
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 let chain: Promise<void> = Promise.resolve()
 
 export function refreshDigest(env: Env): Promise<void> {
-  chain = chain.then(async () => {
-    if (!(await takeLock(env))) return
-    try {
-      await buildDigest(env)
-    } finally {
-      await releaseLock(env).catch(() => {})
-    }
-  }).catch((err) => {
-    console.error('digest refresh failed', String(err))
-  })
+  chain = chain
+    .then(async () => {
+      let locked = false
+      for (let attempt = 0; attempt < 4 && !locked; attempt++) {
+        locked = await takeLock(env)
+        if (!locked) await sleep(120)
+      }
+      if (!locked) return
+      try {
+        await buildDigest(env)
+      } finally {
+        await releaseLock(env).catch(() => {})
+      }
+    })
+    .catch((err) => {
+      console.error('digest refresh failed', String(err))
+    })
   return chain
 }

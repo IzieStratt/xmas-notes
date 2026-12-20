@@ -11,7 +11,14 @@ import {
   input,
   type Block,
 } from './blocks'
-import { approvedCard, pendingCard, rejectedCard } from './cards'
+import {
+  approvedCard,
+  cancelledCard,
+  heldCard,
+  pendingCard,
+  rejectedCard,
+  withdrawnCard,
+} from './cards'
 import { dropFeedNote, postFeedNote } from './feed'
 import { cardInfoFor } from './flow-send'
 import { deleteImagesForNotes } from './images'
@@ -26,6 +33,7 @@ import {
   rejectNote,
   approveNote,
   retractToPending,
+  setCardDirty,
   type Note,
 } from './notes'
 import { ensurePerson, getPerson } from './people'
@@ -78,31 +86,60 @@ function reviewStatus(note: Note): string {
 // DM holding a copy of the same card.
 export async function editCard(env: Env, note: Note, blocks: Block[]): Promise<void> {
   const text = await cardText(env, note)
-  if (note.review_ts) {
-    const channel = note.review_channel ?? env.REVIEW_CHANNEL_ID
-    if (note.review_redacted === 1) {
-      // Never put the card itself in the channel here: the recipient reads it.
-      const status = reviewStatus(note)
-      await updateMessage(env, channel, note.review_ts, {
-        text: note.reviewer_id
-          ? fmt(M.reviewRequestedNotice, { reviewer: note.reviewer_id, status })
-          : fmt(M.reviewDmNotice, { status }),
-      })
-    } else {
-      await updateMessage(env, channel, note.review_ts, { text, blocks })
+  let copiesOk = true
+  try {
+    if (note.review_ts) {
+      const channel = note.review_channel ?? env.REVIEW_CHANNEL_ID
+      if (note.review_redacted === 1) {
+        // Never put the card itself in the channel here: the recipient reads it.
+        const status = reviewStatus(note)
+        await updateMessage(env, channel, note.review_ts, {
+          text: note.reviewer_id
+            ? fmt(M.reviewRequestedNotice, { reviewer: note.reviewer_id, status })
+            : fmt(M.reviewDmNotice, { status }),
+        })
+      } else {
+        await updateMessage(env, channel, note.review_ts, { text, blocks })
+      }
     }
+  } catch (err) {
+    await setCardDirty(env.DB, note.id, true)
+    throw err
   }
 
   const copies = await listReviewDms(env.DB, note.id)
   for (const copy of copies) {
-    await updateMessage(env, copy.channel, copy.ts, { text, blocks }).catch((err) =>
+    try {
+      await updateMessage(env, copy.channel, copy.ts, { text, blocks })
+    } catch (err) {
+      copiesOk = false
       console.error('review dm update failed', String(err))
-    )
+    }
   }
   // Not on 'cancelled': opting back in restores the note, and its copies
   // must still be there to get their buttons back.
   if (['sent', 'rejected', 'withdrawn', 'held'].includes(note.status)) {
     await clearReviewDms(env.DB, note.id).catch(() => {})
+  }
+  await setCardDirty(env.DB, note.id, !copiesOk)
+}
+
+// The blocks a dirty card should be showing for the note's current status.
+export async function repairCardBlocks(env: Env, note: Note): Promise<Block[]> {
+  const info = await cardInfoFor(env, note)
+  switch (note.status) {
+    case 'approved':
+      return approvedCard(note, info)
+    case 'rejected':
+      return rejectedCard(note, info)
+    case 'held':
+      return heldCard(note, info)
+    case 'withdrawn':
+      return withdrawnCard(note, info)
+    case 'cancelled':
+      return cancelledCard(note, info)
+    default:
+      return pendingCard(note, info)
   }
 }
 

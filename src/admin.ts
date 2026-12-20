@@ -987,6 +987,102 @@ export async function adminNumbersModal(env: Env): Promise<Record<string, unknow
   })
 }
 
+// --- sender leaderboard ---
+// Admin-only ranking of who has sent the most live notes (pending, approved or
+// sent; rejected/withdrawn/cancelled and demo notes don't count).
+
+export interface SenderTally {
+  user_id: string
+  total: number
+  approved: number
+  pending: number
+  sent: number
+}
+
+export async function senderTallies(db: D1Database): Promise<SenderTally[]> {
+  const rows = await db
+    .prepare(
+      `SELECT sender_id AS user_id,
+         COUNT(*) AS total,
+         SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
+         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
+         MAX(created_at) AS last_at
+       FROM notes
+       WHERE demo = 0 AND status IN ('pending', 'approved', 'sent')
+       GROUP BY sender_id
+       ORDER BY total DESC, last_at DESC`
+    )
+    .all<SenderTally & { last_at: string }>()
+  return (rows.results ?? []).map((r) => ({
+    user_id: r.user_id,
+    total: r.total,
+    approved: r.approved,
+    pending: r.pending,
+    sent: r.sent,
+  }))
+}
+
+const SENDER_BOARD_MAX = 50
+const SENDER_ROWS_PER_SECTION = 10
+
+export function senderLeaderboardRows(tallies: SenderTally[], viewerId: string): string[] {
+  return tallies.slice(0, SENDER_BOARD_MAX).map((t, i) => {
+    const place =
+      i === 0
+        ? ':first_place_medal:'
+        : i === 1
+          ? ':second_place_medal:'
+          : i === 2
+            ? ':third_place_medal:'
+            : `${i + 1}.`
+    const you = t.user_id === viewerId ? ` ${M.leaderboardYou}` : ''
+    return `${place} <@${t.user_id}>${you} — ${fmt(M.senderLeaderboardRow, {
+      total: t.total,
+      approved: t.approved,
+      pending: t.pending,
+      sent: t.sent,
+    })}`
+  })
+}
+
+export async function senderLeaderboardModal(
+  env: Env,
+  viewerId: string
+): Promise<Record<string, unknown>> {
+  const tallies = await senderTallies(env.DB)
+  const blocks: Block[] = []
+  if (tallies.length === 0) {
+    blocks.push(section(M.senderLeaderboardNone))
+  } else {
+    const totals = tallies.reduce(
+      (acc, t) => ({
+        total: acc.total + t.total,
+        approved: acc.approved + t.approved,
+        pending: acc.pending + t.pending,
+        sent: acc.sent + t.sent,
+      }),
+      { total: 0, approved: 0, pending: 0, sent: 0 }
+    )
+    blocks.push(
+      context(fmt(M.senderLeaderboardTotal, { ...totals, people: tallies.length }))
+    )
+    const rows = senderLeaderboardRows(tallies, viewerId)
+    for (let i = 0; i < rows.length; i += SENDER_ROWS_PER_SECTION) {
+      blocks.push(section(rows.slice(i, i + SENDER_ROWS_PER_SECTION).join('\n')))
+    }
+    if (tallies.length > SENDER_BOARD_MAX) {
+      blocks.push(context(fmt(M.rolesMore, { n: tallies.length - SENDER_BOARD_MAX })))
+    }
+  }
+  return modal({
+    callback_id: 'admin_sender_leaderboard',
+    title: M.senderLeaderboardModalTitle,
+    close: M.close,
+    blocks,
+  })
+}
+
 // --- stats canvas ---
 
 export function statsHash(md: string): string {

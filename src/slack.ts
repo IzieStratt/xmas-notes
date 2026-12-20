@@ -31,8 +31,30 @@ async function read(method: string, token: string, res: Response): Promise<any> 
   return data
 }
 
+const RETRY_LIMIT = 3
+const RETRY_MAX_WAIT_S = 4
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+// Slack answers HTTP 429 with Retry-After when a channel takes messages or
+// edits faster than its limit. A short retry rides out the normal per-channel
+// throttle (approvals arriving in a burst, a digest refresh); a long wait is
+// handed back to the caller so a waitUntil cannot be pinned open.
+async function fetchWithRetry(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(input, init)
+    if (res.status !== 429 || attempt >= RETRY_LIMIT) return res
+    const retryAfter = Number(res.headers.get('retry-after') ?? '')
+    const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 1
+    if (wait > RETRY_MAX_WAIT_S) return res
+    await sleep(wait * 1000)
+  }
+}
+
 async function call(method: string, token: string, body: Record<string, unknown>): Promise<any> {
-  const res = await fetch(`https://slack.com/api/${method}`, {
+  const res = await fetchWithRetry(`https://slack.com/api/${method}`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
@@ -55,7 +77,9 @@ export async function apiGet(
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) url.searchParams.set(key, String(value))
   }
-  const res = await fetch(url, { headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}` } })
+  const res = await fetchWithRetry(url, {
+    headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}` },
+  })
   return read(method, env.SLACK_BOT_TOKEN, res)
 }
 

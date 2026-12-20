@@ -332,6 +332,11 @@ const DRAFTS = {
   adminSendDm: 'Send DM',
   adminAudit: 'Audit log',
   adminNumbers: 'Numbers',
+  senderLeaderboardButton: 'Sender leaderboard',
+  senderLeaderboardModalTitle: 'Sender leaderboard',
+  senderLeaderboardNone: 'No notes sent yet.',
+  senderLeaderboardRow: '{total} notes ({approved} approved, {pending} waiting, {sent} sent)',
+  senderLeaderboardTotal: '{total} notes from {people} senders: {approved} approved, {pending} waiting, {sent} sent.',
   errNotAdmin: "You're not an admin.",
 
   // --- admin: send DM (one person or a preset group) ---
