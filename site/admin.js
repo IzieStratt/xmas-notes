@@ -187,7 +187,9 @@
       render()
       return true
     } catch (err) {
-      document.getElementById('content').innerHTML = `<div class="card panel"><h2>Couldn't load the dashboard</h2><p class="muted">${esc(err.message || String(err))}</p><button class="btn btn-secondary" onclick="location.reload()">Try again</button></div>`
+      document.getElementById('content').innerHTML = `<div class="card panel"><h2>Couldn't load the dashboard</h2><p class="muted">${esc(err.message || String(err))}</p><button class="btn btn-secondary" id="reload-btn" type="button">Try again</button></div>`
+      // No inline handler: the page's content security policy blocks them.
+      document.getElementById('reload-btn').addEventListener('click', () => location.reload())
       return false
     }
   }

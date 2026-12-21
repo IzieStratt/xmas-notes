@@ -38,6 +38,7 @@ import type { OrchardRuntime } from './env'
 const SESSION_COOKIE = 'xmas_admin'
 const SESSION_DAYS = 7
 const CODE_MINUTES = 10
+const MAX_CODE_ATTEMPTS = 5
 const STARTED_AT = Date.now()
 let requestCount = 0
 let cpuBase: { usage: number; at: number } | null = null
@@ -220,12 +221,21 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
       .prepare('SELECT id, code_hash, expires_at, attempts FROM site_login_codes WHERE user_id = ?1 ORDER BY id DESC LIMIT 1')
       .bind(userId)
       .first<{ id: number; code_hash: string; expires_at: string; attempts: number }>()
-    if (!row || row.expires_at <= nowIso() || row.attempts >= 5) {
+    if (!row || row.expires_at <= nowIso()) {
+      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+    }
+    // Spend an attempt before looking at the guess, in one conditional
+    // update: requests fired in parallel cannot all read "attempts = 0" and
+    // each get a free guess past the limit.
+    const spent = await env.DB
+      .prepare('UPDATE site_login_codes SET attempts = attempts + 1 WHERE id = ?1 AND attempts < ?2')
+      .bind(row.id, MAX_CODE_ATTEMPTS)
+      .run()
+    if ((spent.meta?.changes ?? 0) === 0) {
       return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
     }
     const wanted = codeHash(env, userId, code.trim())
     if (!safeEqual(row.code_hash, wanted)) {
-      await env.DB.prepare('UPDATE site_login_codes SET attempts = attempts + 1 WHERE id = ?1').bind(row.id).run()
       return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
     }
     await env.DB.prepare('DELETE FROM site_login_codes WHERE user_id = ?1').bind(userId).run()
@@ -249,7 +259,21 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
 
 // --- public stats + Orchard runtime stats ---
 
+// The home page polls this without signing in. The numbers move a few times
+// an hour, so one set of queries serves everyone for half a minute.
+const PUBLIC_STATS_TTL_MS = 30_000
+let publicStatsCache: { at: number; value: Record<string, unknown> } | null = null
+
 export async function publicStats(env: Env): Promise<Record<string, unknown>> {
+  if (publicStatsCache && Date.now() - publicStatsCache.at < PUBLIC_STATS_TTL_MS) {
+    return publicStatsCache.value
+  }
+  const value = await computePublicStats(env)
+  publicStatsCache = { at: Date.now(), value }
+  return value
+}
+
+async function computePublicStats(env: Env): Promise<Record<string, unknown>> {
   const db = env.DB
   const countsRows = await db
     .prepare('SELECT status, COUNT(*) AS n FROM notes WHERE demo = 0 GROUP BY status')
@@ -378,8 +402,10 @@ function nameOf(row: Record<string, unknown>, prefix: string, idKey: string): st
 }
 
 async function adminData(env: Env, session: SessionInfo): Promise<Record<string, unknown>> {
+  // Same rule as the review channel: nobody reads their own surprise. Notes
+  // addressed to the admin who is looking are left out of the list.
   const [stats, orchard, settings, notes, people, groups, audit, debug, me] = await Promise.all([
-    publicStats(env),
+    computePublicStats(env),
     orchardStats(env),
     allSettings(env.DB),
     env.DB
@@ -390,8 +416,10 @@ async function adminData(env: Env, session: SessionInfo): Promise<Record<string,
          FROM notes n
          LEFT JOIN user_names s ON s.user_id = n.sender_id
          LEFT JOIN user_names r ON r.user_id = n.recipient_id
+         WHERE n.recipient_id <> ?1
          ORDER BY n.id DESC LIMIT 500`
       )
+      .bind(session.userId)
       .all<Record<string, unknown>>(),
     env.DB
       .prepare(
@@ -583,7 +611,9 @@ async function backupResponse(env: Env): Promise<Response> {
         while (tableIndex < BACKUP_TABLES.length) {
           const table = BACKUP_TABLES[tableIndex] as string
           const res = await env.DB
-            .prepare(`SELECT * FROM ${table} LIMIT ?1 OFFSET ?2`)
+            // Paging needs a fixed order or Postgres may skip or repeat rows
+            // between pages. The first two columns cover every table's key.
+            .prepare(`SELECT * FROM ${table} ORDER BY 1, 2 LIMIT ?1 OFFSET ?2`)
             .bind(pageSize, offset)
             .all<Record<string, unknown>>()
           const rows = res.results ?? []
@@ -651,12 +681,14 @@ async function handleAdminApi(
     const action = m[2]
     const body = (await readJsonBody(request)) ?? {}
     try {
-      const note = await env.DB.prepare('SELECT id, bulk_group, status FROM notes WHERE id = ?1').bind(id).first<{
-        id: number
-        bulk_group: number | null
-        status: string
-      }>()
+      const note = await env.DB
+        .prepare('SELECT id, bulk_group, status, recipient_id FROM notes WHERE id = ?1')
+        .bind(id)
+        .first<{ id: number; bulk_group: number | null; status: string; recipient_id: string }>()
       if (!note) return json({ ok: false, error: 'Note not found.' }, 404)
+      if (note.recipient_id === session.userId) {
+        return json({ ok: false, error: "You can't review a note that is addressed to you." }, 400)
+      }
       if (note.bulk_group) {
         return json({ ok: false, error: 'This note is part of a bulk group. Review it from Bulk notes.' }, 400)
       }

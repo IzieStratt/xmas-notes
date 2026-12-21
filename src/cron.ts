@@ -664,7 +664,7 @@ async function announceMilestones(env: Env): Promise<void> {
     .prepare(
       `INSERT INTO settings (key, value) VALUES ('milestone_last', ?1)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value
-       WHERE CAST(settings.value AS INTEGER) < ?2`
+       WHERE COALESCE(CAST(NULLIF(settings.value, '') AS INTEGER), 0) < ?2`
     )
     .bind(String(reached), reached)
     .run()

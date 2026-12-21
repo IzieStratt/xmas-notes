@@ -8,19 +8,43 @@ import worker from '../src/index'
 import { createOrchardRuntime } from './env'
 import { handleSiteRequest } from './site'
 
+// Slack payloads and the site's JSON bodies are kilobytes. Nothing this server
+// accepts is larger, so a bigger body is refused while it is still arriving
+// instead of being buffered whole before anyone checks its size.
+const MAX_BODY_BYTES = 2_000_000
+
+class BodyTooLarge extends Error {}
+
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_BODY_BYTES) {
+        reject(new BodyTooLarge())
+        return
+      }
+      chunks.push(chunk)
+    })
     req.on('end', () => resolve(Buffer.concat(chunks)))
     req.on('error', reject)
   })
 }
 
+// Work handed to waitUntil has already been acknowledged to Slack. It is
+// tracked so a shutdown (every redeploy) can let it finish instead of
+// dropping a note's DM or review card on the floor.
+const background = new Set<Promise<unknown>>()
+const SHUTDOWN_GRACE_MS = 20_000
+
 function makeContext(): ExecutionContext {
   return {
     waitUntil(promise: Promise<unknown>) {
-      Promise.resolve(promise).catch((err) => console.error('waitUntil failed', String(err)))
+      const tracked = Promise.resolve(promise)
+        .catch((err) => console.error('waitUntil failed', String(err)))
+        .finally(() => background.delete(tracked))
+      background.add(tracked)
     },
     passThroughOnException() {
       // Node has no fallback origin; swallow so the server keeps running.
@@ -71,6 +95,13 @@ async function main(): Promise<void> {
       res.on('close', () => stream.destroy())
       stream.pipe(res)
     } catch (err) {
+      if (err instanceof BodyTooLarge) {
+        if (!res.headersSent) {
+          res.writeHead(413, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' })
+        }
+        res.end('payload too large')
+        return
+      }
       console.error('http request failed', String(err))
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
       res.end('server error')
@@ -81,8 +112,21 @@ async function main(): Promise<void> {
     console.log(`xmas-notes orchard server listening on :${port}`)
   })
 
+  let stopping = false
   const shutdown = async () => {
+    if (stopping) return
+    stopping = true
+    // Stop taking requests, then give acknowledged background work a bounded
+    // time to finish before the database pool goes away underneath it.
     server.close()
+    const deadline = Date.now() + SHUTDOWN_GRACE_MS
+    while (background.size > 0 && Date.now() < deadline) {
+      await Promise.race([
+        Promise.allSettled([...background]),
+        new Promise((resolve) => setTimeout(resolve, 250)),
+      ])
+    }
+    if (background.size > 0) console.error(`shutdown: ${background.size} background task(s) abandoned`)
     await runtime.close().catch(() => {})
     process.exit(0)
   }
