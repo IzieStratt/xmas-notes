@@ -417,3 +417,18 @@ export async function homeBlocks(
 export async function republishHome(env: Env, userId: string, page?: HomePage): Promise<void> {
   await publishHome(env, userId, await homeBlocks(env, userId, page))
 }
+
+// When an admin changes a user-list setting (bulk access or sender allow-list),
+// refresh every person added or removed so their open App Home updates at once.
+export async function republishListChangeHomes(
+  env: Env,
+  before: string,
+  after: string
+): Promise<void> {
+  const beforeIds = new Set(parseAllowList(before))
+  const afterIds = new Set(parseAllowList(after))
+  const affected = new Set<string>()
+  for (const id of afterIds) if (!beforeIds.has(id)) affected.add(id)
+  for (const id of beforeIds) if (!afterIds.has(id)) affected.add(id)
+  await Promise.all([...affected].map((id) => republishHome(env, id).catch(() => {})))
+}

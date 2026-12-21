@@ -35,7 +35,7 @@ import { permalink, refreshDigest } from './digest'
 import { cardInfoFor } from './flow-send'
 import { deleteAllImages, deleteImagesForNotes, deleteImagesForSentRecipient } from './images'
 import { editCard } from './flow-review'
-import { republishHome } from './home'
+import { republishHome, republishListChangeHomes } from './home'
 import { M, fmt } from './messages'
 import {
   clearSentForRecipient,
@@ -289,6 +289,11 @@ async function applySettings(
   if (remaining.length > 0) {
     await setSettings(env.DB, updates)
     await writeAudit(env.DB, actorId, 'settings', remaining.join(', '))
+    for (const key of ['bulk_access', 'sender_allowlist']) {
+      if (current[key] !== updates[key]) {
+        await republishListChangeHomes(env, current[key] ?? '', updates[key] ?? '').catch(() => {})
+      }
+    }
   }
 }
 

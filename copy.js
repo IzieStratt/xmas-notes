@@ -378,7 +378,7 @@ export default {
   mailboxFromAnon: "anon",
   mailboxFromTo: "from {sender} to {recipient}",
   // --- heartbeat in the review channel after every deploy ---
-  botUp: ":xmas-notes: ho ho ho, im BACK GUYS!! im on Orchard ({build}) at {when} UTC! right now we have: queue then: {pending} waiting, {approved} approved, {sent} sent.",
+  botUp: ":xmas-notes: ho ho ho, im BACK GUYS!! im on Orchard ({pod}) at {when} UTC! Node {node}, Postgres {db} MB. right now we have: queue then: {pending} waiting, {approved} approved, {sent} sent.",
   // --- admin roles modal ---
   rolesModalTitle: "Reviewers and admins",
   roleAddReviewer: "Add reviewers",

@@ -3,10 +3,12 @@
 // unchanged on Orchard's container runtime.
 
 import http from 'node:http'
+import os from 'node:os'
 import { Readable } from 'node:stream'
 import worker from '../src/index'
 import { createOrchardRuntime } from './env'
 import { handleSiteRequest } from './site'
+import { setSettings } from '../src/settings'
 
 // Slack payloads and the site's JSON bodies are kilobytes. Nothing this server
 // accepts is larger, so a bigger body is refused while it is still arriving
@@ -54,6 +56,13 @@ function makeContext(): ExecutionContext {
 
 async function main(): Promise<void> {
   const runtime = await createOrchardRuntime()
+  // Stamp this deployment boot so the cron can post one short Orchard
+  // deployment line in the review channel (pod, Node version, Postgres size).
+  await setSettings(runtime.env.DB, {
+    orchard_boot_at: new Date().toISOString(),
+    orchard_boot_pod: os.hostname(),
+    orchard_boot_node: process.version,
+  }).catch((err) => console.error('orchard boot marker failed', String(err)))
   const port = Number(process.env.PORT ?? 3000)
 
   const server = http.createServer(async (req, res) => {

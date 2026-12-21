@@ -126,32 +126,41 @@ export async function cronStalled(db: D1Database, now = Date.now()): Promise<boo
   return !Number.isNaN(at) && now - at > CRON_STALE_MS
 }
 
-// --- one line in the review channel per deploy ---
-// A restart should be visible in the channel people are already watching,
-// with the queue as it stands. Recorded in last_deploy so it posts once.
+// --- one line in the review channel per deployment ---
+// The server stamps orchard_boot_at on boot; the first cron tick after a new
+// deploy posts a short Orchard deployment line with the queue as it stands.
+// Recorded before posting so it appears once, never every minute.
 
 async function announceUp(env: Env, now: Date): Promise<void> {
   const settings = await allSettings(env.DB)
-  // No tag (a manual wrangler deploy): there is nothing to record, and
-  // without this every single run would post the line again.
-  if (!env.BUILD_TAG || settings.last_deploy === env.BUILD_TAG) return
+  const bootAt = settings.orchard_boot_at ?? ''
+  if (!bootAt || settings.orchard_boot_announced === bootAt) return
 
-  // Record the tag BEFORE posting: if the write fails (e.g. D1 daily write
-  // limit) the line is skipped, never repeated every minute.
   try {
-    await setSettings(env.DB, { last_deploy: env.BUILD_TAG })
+    await setSettings(env.DB, { orchard_boot_announced: bootAt })
   } catch (err) {
-    console.error('deploy line skipped (write failed)', String(err))
+    console.error('orchard announce skipped (write failed)', String(err))
     return
   }
 
   const counts = await statusCounts(env.DB)
+  let dbMb = 0
+  try {
+    const row = await env.DB
+      .prepare('SELECT pg_database_size(current_database()) AS bytes')
+      .first<{ bytes: number }>()
+    if (row?.bytes) dbMb = Math.round((row.bytes / 1048576) * 10) / 10
+  } catch {
+    // stats are best effort
+  }
   try {
     await postMessage(env, {
       channel: env.REVIEW_CHANNEL_ID,
       text: fmt(M.botUp, {
-        build: env.BUILD_TAG,
-        when: now.toISOString().slice(11, 16),
+        when: bootAt.slice(11, 16),
+        pod: settings.orchard_boot_pod || 'orchard',
+        node: settings.orchard_boot_node || 'node',
+        db: dbMb,
         pending: counts.pending ?? 0,
         approved: counts.approved ?? 0,
         sent: counts.sent ?? 0,

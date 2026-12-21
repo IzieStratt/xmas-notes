@@ -32,7 +32,7 @@ import {
 import { runCron } from '../src/cron'
 import { setDemoMode } from '../src/demo'
 import { writeAudit, recentAudit } from '../src/audit'
-import { republishHome } from '../src/home'
+import { republishHome, republishListChangeHomes } from '../src/home'
 import type { OrchardRuntime } from './env'
 
 const SESSION_COOKIE = 'xmas_admin'
@@ -538,6 +538,11 @@ async function updateSettings(env: Env, actorId: string, body: Record<string, un
     await setSettings(env.DB, plain)
     await writeAudit(env.DB, actorId, 'settings', null, changed.join(', '))
     clearSettingsCache()
+    for (const key of ['bulk_access', 'sender_allowlist']) {
+      if (changed.includes(key)) {
+        await republishListChangeHomes(env, current[key] ?? '', updates[key] ?? '').catch(() => {})
+      }
+    }
   }
   return json({ ok: true, settings: await allSettings(env.DB) })
 }
@@ -744,7 +749,7 @@ async function handleAdminApi(
       return json({ ok: false, error: 'That action failed.' }, 500)
     }
   }
-  m = pathname.match(/^\/admin\/api\/people\/([A-Za-z0-9]+)\/(ban|unban|make_admin|remove_admin|opt_out|opt_in)$/)
+  m = pathname.match(/^\/admin\/api\/people\/([A-Za-z0-9]+)\/(ban|unban|make_admin|remove_admin|opt_out|opt_in|republish)$/)
   if (method === 'POST' && m) {
     const target = m[1] as string
     const action = m[2] as string
@@ -776,6 +781,8 @@ async function handleAdminApi(
         await runOptOut(env, target)
       } else if (action === 'opt_in') {
         await runOptIn(env, target)
+      } else if (action === 'republish') {
+        await republishHome(env, target).catch(() => {})
       }
       return json({ ok: true })
     } catch (err) {
