@@ -926,8 +926,8 @@ function renderHomePage(loggedIn: boolean): string {
       <div class="card step-card">
         <img src="/site/emoji/robot_face.png" alt="" class="step-emoji">
         <div class="step-num">02</div>
-        <h3>Someone checks it</h3>
-        <p>Every note is reviewed before it goes out — kindly, quickly, and with a human always able to overrule a bad call.</p>
+        <h3>Hack Club AI checks it</h3>
+        <p>Hack Club AI gives every note a first look. A human reviewer always has the final say and can overrule it.</p>
       </div>
       <div class="card step-card">
         <img src="/site/emoji/gift.png" alt="" class="step-emoji">

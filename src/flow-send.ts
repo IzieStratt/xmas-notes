@@ -624,7 +624,7 @@ async function finishAiApproved(env: Env, noteId: number): Promise<void> {
   const fresh = await getNote(env.DB, noteId)
   if (!fresh) return
   const senderPerson = await getPerson(env.DB, fresh.sender_id)
-  if (senderPerson && !senderPerson.opted_out) {
+  if (!senderPerson?.opted_out) {
     try {
       const dmChannel = await openDm(env, fresh.sender_id)
       const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
@@ -654,13 +654,25 @@ async function finishAiRejected(env: Env, noteId: number, shortReason: string): 
   const fresh = await getNote(env.DB, noteId)
   if (!fresh) return
   const senderPerson = await getPerson(env.DB, fresh.sender_id)
-  if (senderPerson && !senderPerson.opted_out) {
+  if (!senderPerson?.opted_out) {
     try {
       const dmChannel = await openDm(env, fresh.sender_id)
       const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
+      const text = fmt(M.senderRejected, { recipient: recipientName, reason })
       await postMessage(env, {
         channel: dmChannel,
-        text: fmt(M.senderRejected, { recipient: recipientName, reason }),
+        text,
+        blocks: [
+          section(text),
+          actions(
+            button({
+              action_id: `sender_request_review:${fresh.id}`,
+              text: M.aiReturnButton,
+              style: 'primary',
+              value: String(fresh.id),
+            })
+          ),
+        ],
       })
     } catch (err) {
       console.error('ai rejected dm failed', String(err))

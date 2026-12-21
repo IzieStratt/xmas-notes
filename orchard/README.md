@@ -65,7 +65,7 @@ secrets). With secrets unset the server still starts and answers health checks.
 ## Production deployment
 
 - Project: **xmas-notes** (slug `xmas-notes-orchard`)
-- Deployment: **xmas-notes** — `https://xmas.apps.willkitch.me/`
+- Deployment: **xmas-notes** — `https://xmas.dino.icu/`
   (root is behind Orchard ingress protection; `/status.json`, `/slack/events`,
   `/slack/interactivity`, `/slack/commands`, `/img` and `/bulk-template.csv`
   bypass it. Slack's Event Subscriptions URL is verified.)

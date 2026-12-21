@@ -40,6 +40,7 @@ import {
   openRejectModal,
   openRetractModal,
   runApprove,
+  runSenderRequestReview,
   submitReject,
   submitRetract,
 } from './flow-review'
@@ -51,6 +52,7 @@ import {
   runAiToManual,
   runBulkAiToManual,
   runBulkApprove,
+  runBulkSenderRequestReview,
   submitBulkCompose,
   submitBulkConfirm,
   submitBulkRecipients,
@@ -164,6 +166,14 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
     const { person } = await ensurePerson(env.DB, actor)
     if (!(await canReview(env, person))) return
     return openView(env, actor, bulkRejectModal(groupId), trigger)
+  }
+  if (actionId.startsWith('sender_request_review')) {
+    const noteId = Number(actionId.split(':')[1] ?? action.value)
+    return runSenderRequestReview(env, actor, noteId)
+  }
+  if (actionId.startsWith('bulk_sender_request_review')) {
+    const groupId = Number(actionId.split(':')[1] ?? action.value)
+    return runBulkSenderRequestReview(env, actor, groupId)
   }
   if (actionId.startsWith('bulk_ai_to_manual')) {
     const groupId = Number(actionId.split(':')[1] ?? action.value)

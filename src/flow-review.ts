@@ -20,7 +20,7 @@ import {
   withdrawnCard,
 } from './cards'
 import { dropFeedNote, postFeedNote } from './feed'
-import { cardInfoFor } from './flow-send'
+import { cardInfoFor, postCardToReview } from './flow-send'
 import { deleteImagesForNotes } from './images'
 import { escapeNames } from './escape'
 import { refreshDigest } from './digest'
@@ -30,6 +30,7 @@ import {
   clearReviewDms,
   getNote,
   listReviewDms,
+  returnNoteToManual,
   rejectNote,
   approveNote,
   retractToPending,
@@ -371,6 +372,45 @@ export async function runRetract(env: Env, actorId: string, noteId: number, reas
   )
   // Approval is gone, so the help-channel line goes too.
   await dropFeedNote(env, fresh)
+  await refreshDigest(env)
+  await republishHome(env, fresh.sender_id)
+}
+
+
+// The sender can ask for a human review when Hack Club AI auto-rejected their
+// note. The button stays on the sender's rejection DM; reviewers never see a
+// "return to manual review" button (they have Retract on approved cards).
+export async function runSenderRequestReview(env: Env, actorId: string, noteId: number): Promise<void> {
+  const note = await getNote(env.DB, noteId)
+  if (!note) return
+  if (note.sender_id !== actorId) return
+  if (note.status !== 'rejected') return
+  if (note.reviewed_by !== 'ai' && note.ai_decision !== 'rejected') return
+  if (!(await returnNoteToManual(env.DB, note.id))) return
+  const fresh = await getNote(env.DB, note.id)
+  if (!fresh) return
+  try {
+    if (fresh.review_ts) {
+      await editCard(env, fresh, pendingCard(fresh, await cardInfoFor(env, fresh)))
+    } else {
+      await postCardToReview(env, fresh)
+    }
+  } catch (err) {
+    console.error('sender review request card failed', String(err))
+  }
+  try {
+    const senderPerson = await getPerson(env.DB, fresh.sender_id)
+    if (!senderPerson?.opted_out) {
+      const dm = await openDm(env, fresh.sender_id)
+      const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
+      await postMessage(env, {
+        channel: dm,
+        text: fmt(M.senderReviewRequested, { recipient: recipientName }),
+      })
+    }
+  } catch (err) {
+    console.error('sender review request dm failed', String(err))
+  }
   await refreshDigest(env)
   await republishHome(env, fresh.sender_id)
 }

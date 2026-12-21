@@ -49,27 +49,20 @@ export function aiBlocks(note: Note): Block[] {
   const noteText = note.ai_note ?? ''
   switch (note.ai_decision) {
     case 'approved':
+      if (note.status !== 'approved') break
       return [section(fmt(M.aiAutoApprovedCard, { score, note: noteText }))]
     case 'flagged':
       return [section(fmt(M.aiFlaggedCard, { score, note: noteText }))]
     case 'rejected':
+      if (note.status !== 'rejected') break
       return [section(fmt(M.aiAutoRejectedCard, { score, note: noteText }))]
-    case 'returned':
-      return [section(fmt(M.aiReturnedCard, { score }))]
     default:
-      return []
+      break
   }
-}
-
-function aiReturnButton(note: Note): Block | null {
-  if (note.ai_score == null) return null
-  if (note.ai_decision !== 'approved' && note.ai_decision !== 'rejected') return null
-  if (note.status !== 'approved' && note.status !== 'rejected') return null
-  return button({
-    action_id: 'ai_to_manual',
-    text: M.aiReturnButton,
-    value: String(note.id),
-  })
+  if (note.ai_decision === 'returned' || note.ai_decision === 'approved' || note.ai_decision === 'rejected') {
+    return [section(fmt(M.aiReturnedCard, { score }))]
+  }
+  return []
 }
 
 function reviewButtons(note: Note, info: CardInfo): Block {
@@ -114,7 +107,14 @@ export function pendingCard(
 
 export function approvedCard(note: Note, info: CardInfo): Block[] {
   const images = viewImagesButton(note, info)
-  const back = aiReturnButton(note)
+  const reviewer =
+    note.reviewed_by === 'ai'
+      ? 'Hack Club AI'
+      : note.reviewed_by === 'demo'
+        ? 'demo mode'
+        : note.reviewed_by
+          ? `<@${note.reviewed_by}>`
+          : 'someone'
   return [
     requestLine(note),
     ...quotedSections(note.body),
@@ -122,13 +122,12 @@ export function approvedCard(note: Note, info: CardInfo): Block[] {
     capLine(note, info),
     section(
       fmt(M.cardApproved, {
-        reviewer: note.reviewed_by ?? '',
+        reviewer,
         recipient: info.recipientName,
       })
     ),
     actions(
       button({ action_id: 'review_retract', text: M.btnRetract, style: 'danger', value: String(note.id) }),
-      ...(back ? [back] : []),
       ...(images ? [images] : [])
     ),
   ]
@@ -160,8 +159,7 @@ export function rejectedCard(note: Note, info: CardInfo): Block[] {
     reason === M.rejectReasonOther && note.reject_detail
       ? `${fmt(M.cardRejected, { reason })}\n${escapeNames(note.reject_detail)}`
       : fmt(M.cardRejected, { reason })
-  const back = aiReturnButton(note)
-  return verdictCard(note, info, text, aiBlocks(note), back ? [back] : [])
+  return verdictCard(note, info, text, aiBlocks(note), [])
 }
 
 export function withdrawnCard(note: Note, info: CardInfo): Block[] {

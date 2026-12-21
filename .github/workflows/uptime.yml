@@ -20,7 +20,7 @@ jobs:
         id: health
         run: |
           code=$(curl -sS -o /tmp/body -w '%{http_code}' --max-time 15 --retry 2 --retry-delay 5 \
-            https://xmas.apps.willkitch.me/status.json || echo 000)
+            https://xmas.dino.icu/status.json || echo 000)
           echo "code=$code" >> "$GITHUB_OUTPUT"
           cat /tmp/body || true
           test "$code" = "200"

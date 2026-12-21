@@ -1136,7 +1136,10 @@ export function statsHash(md: string): string {
 
 // Canvas markdown mentions a person as ![](@U123): Slack draws their name,
 // and it stays right when they change it.
-export function reviewerLines(tallies: ReviewerTally[]): string[] {
+export function reviewerLines(
+  tallies: ReviewerTally[],
+  names: Record<string, string> = {}
+): string[] {
   if (tallies.length === 0) return [`- ${M.statsReviewersNone}`]
   const totals = tallies.reduce(
     (acc, t) => ({ approved: acc.approved + t.approved, rejected: acc.rejected + t.rejected }),
@@ -1145,7 +1148,7 @@ export function reviewerLines(tallies: ReviewerTally[]): string[] {
   return [
     ...tallies.map(
       (t) =>
-        `- ![](@${t.user_id}) — ${fmt(M.statsReviewerRow, {
+        `- ${names[t.user_id] ?? 'a reviewer'} — ${fmt(M.statsReviewerRow, {
           n: t.total,
           approved: t.approved,
           rejected: t.rejected,
@@ -1175,6 +1178,21 @@ export async function statsMarkdown(env: Env): Promise<string> {
   const recipients = await env.DB
     .prepare('SELECT COUNT(DISTINCT recipient_id) AS n FROM notes')
     .first<{ n: number }>()
+  // Plain display names, never Slack mention syntax: the canvas is replaced on
+  // every stats change, and re-mentioning reviewers each time pinged them.
+  const reviewerNames: Record<string, string> = {}
+  for (const t of tallies) {
+    try {
+      const row = await env.DB
+        .prepare('SELECT name, display, real FROM user_names WHERE user_id = ?1')
+        .bind(t.user_id)
+        .first<{ name?: string; display?: string; real?: string }>()
+      const plain = row?.display?.trim() || row?.real?.trim() || row?.name?.trim()
+      if (plain) reviewerNames[t.user_id] = plain
+    } catch {
+      // fall back to a generic label
+    }
+  }
 
   // Canvas markdown collapses single newlines into one paragraph, so every
   // line here is a bullet and every group gets its own heading.
@@ -1205,7 +1223,7 @@ export async function statsMarkdown(env: Env): Promise<string> {
     '',
     `## ${M.statsReviewersHeading}`,
     '',
-    ...reviewerLines(tallies),
+    ...reviewerLines(tallies, reviewerNames),
     '',
     '## schedule',
     '',

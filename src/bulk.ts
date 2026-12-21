@@ -369,12 +369,17 @@ export async function submitBulkConfirm(
   return {}
 }
 
-async function notifyBulkSender(env: Env, senderId: string, text: string): Promise<void> {
+async function notifyBulkSender(
+  env: Env,
+  senderId: string,
+  text: string,
+  blocks?: Block[]
+): Promise<void> {
   try {
     const person = await getPerson(env.DB, senderId)
     if (person?.opted_out) return
     const dm = await openDm(env, senderId)
-    await postMessage(env, { channel: dm, text })
+    await postMessage(env, blocks ? { channel: dm, text, blocks } : { channel: dm, text })
   } catch (err) {
     console.error('bulk sender dm failed', String(err))
   }
@@ -495,11 +500,21 @@ export async function runBulkSubmit(env: Env, groupId: number): Promise<void> {
   if (status === 'approved') {
     await notifyBulkSender(env, group.sender_id, fmt(M.bulkCardApprovedDm, { n: noteIds.length }))
   } else if (status === 'rejected') {
-    await notifyBulkSender(
-      env,
-      group.sender_id,
-      fmt(M.bulkCardRejectedDm, { n: noteIds.length, reason: rejectReason ?? '' })
-    )
+    const text = fmt(M.bulkCardRejectedDm, { n: noteIds.length, reason: rejectReason ?? '' })
+    const blocks = (rejectReason ?? '').startsWith('AI:')
+      ? [
+          section(text),
+          actions(
+            button({
+              action_id: `bulk_sender_request_review:${groupId}`,
+              text: M.aiReturnButton,
+              style: 'primary',
+              value: String(groupId),
+            })
+          ),
+        ]
+      : undefined
+    await notifyBulkSender(env, group.sender_id, text, blocks)
   } else {
     await notifyBulkSender(env, group.sender_id, fmt(M.bulkSent, { n: noteIds.length }))
   }
@@ -553,17 +568,14 @@ export async function buildBulkGroupCard(
     if (group.approved_by === 'ai' && aiNote?.ai_score != null) {
       blocks.push(section(fmt(M.bulkCardApprovedAi, { n, score: aiNote.ai_score })))
       blocks.push(context(M.bulkAiExplain))
-      blocks.push(
-        actions(
-          button({
-            action_id: `bulk_ai_to_manual:${group.id}`,
-            text: M.aiReturnButton,
-            value: String(group.id),
-          })
-        )
-      )
     } else {
-      blocks.push(section(fmt(M.bulkCardApproved, { n, reviewer: group.approved_by ?? 'someone' })))
+      const reviewer =
+        group.approved_by === 'demo'
+          ? 'demo mode'
+          : group.approved_by
+            ? `<@${group.approved_by}>`
+            : 'someone'
+      blocks.push(section(fmt(M.bulkCardApproved, { n, reviewer })))
     }
   } else if (group.status === 'rejected') {
     const ai = (group.reject_reason ?? '').startsWith('AI:')
@@ -578,15 +590,6 @@ export async function buildBulkGroupCard(
         )
       )
       blocks.push(context(M.bulkAiExplain))
-      blocks.push(
-        actions(
-          button({
-            action_id: `bulk_ai_to_manual:${group.id}`,
-            text: M.aiReturnButton,
-            value: String(group.id),
-          })
-        )
-      )
     } else {
       blocks.push(
         section(fmt(M.bulkCardRejected, { n, reason: escapeNames(group.reject_reason ?? '') }))
@@ -843,6 +846,37 @@ export async function runBulkAiToManual(
   await republishHome(env, group.sender_id)
 }
 
+// The sender can ask for a human look when Hack Club AI auto-rejected a bulk
+// group. Moves every rejected note back to pending and reopens the group card.
+export async function runBulkSenderRequestReview(
+  env: Env,
+  actorId: string,
+  groupId: number
+): Promise<void> {
+  const group = await getBulkGroup(env.DB, groupId)
+  if (!group || group.sender_id !== actorId) return
+  if (group.status !== 'rejected') return
+  if (!(group.reject_reason ?? '').startsWith('AI:')) return
+  const notes = await listBulkGroupNotes(env.DB, groupId)
+  let moved = 0
+  for (const note of notes) {
+    if (note.status !== 'rejected') continue
+    if (await returnNoteToManual(env.DB, note.id)) moved++
+  }
+  if (moved === 0) return
+  await env.DB
+    .prepare(
+      "UPDATE bulk_groups SET status = 'pending_review', approved_by = NULL, approved_at = NULL, reject_reason = NULL, reject_detail = NULL WHERE id = ?1"
+    )
+    .bind(groupId)
+    .run()
+  const fresh = await getBulkGroup(env.DB, groupId)
+  if (fresh) await editBulkGroupCard(env, fresh).catch((err) => console.error('bulk edit failed', String(err)))
+  await refreshDigest(env)
+  await notifyBulkSender(env, actorId, M.bulkSenderReviewRequested)
+  await republishHome(env, group.sender_id)
+}
+
 // Called from the web admin: return a single AI-decided note to manual review.
 export async function runAiToManual(env: Env, actorId: string, noteId: number): Promise<void> {
   if (!(await guardReviewer(env, actorId))) return
@@ -867,7 +901,7 @@ export async function runAiToManual(env: Env, actorId: string, noteId: number): 
   )
   try {
     const senderPerson = await getPerson(env.DB, fresh.sender_id)
-    if (senderPerson && !senderPerson.opted_out) {
+    if (!senderPerson?.opted_out) {
       const dm = await openDm(env, fresh.sender_id)
       const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
       await postMessage(env, {

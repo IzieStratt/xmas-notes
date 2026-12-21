@@ -25,10 +25,10 @@
 
   const SECTION_META = {
     overview: ['Overview', 'A quiet snapshot of the whole event.'],
-    notes: ['Notes', 'Every note, newest first. Approve, reject, retract or return AI calls to a human.'],
+    notes: ['Notes', 'Every note, newest first. Approve, reject or retract.'],
     bulk: ['Bulk notes', 'Grouped private-access sends. Each group approves or rejects together.'],
     people: ['People', 'Who is taking part, who is banned, and who can see what.'],
-    settings: ['Settings', 'Schedule, what people can do, limits and AI review.'],
+    settings: ['Settings', 'Schedule, what people can do, limits and Hack Club AI review.'],
     activity: ['Activity', 'Recent admin actions and the bot debug log.'],
     backups: ['Backups', 'Download a full export or CSV slices. Orchard also backs up Postgres daily.'],
     orchard: ['Orchard', 'Runtime and deployment stats for this Orchard app.'],
@@ -107,7 +107,7 @@
     const dec = n.ai_decision
     const cls = dec === 'approved' ? 'badge-green' : dec === 'rejected' ? 'badge-red' : dec === 'returned' ? 'badge' : 'badge-blue'
     const label = dec === 'approved' ? 'auto-approved' : dec === 'rejected' ? 'auto-rejected' : dec === 'returned' ? 'returned' : 'flagged'
-    return `<span class="badge badge-ai" title="${esc(n.ai_note || '')}">🤖 ${esc(n.ai_score)}/10 · ${esc(label)}</span>`
+    return `<span class="badge badge-ai" title="${esc(n.ai_note || '')}">🤖 Hack Club AI ${esc(n.ai_score)}/10 · ${esc(label)}</span>`
   }
   function noteAi(n) {
     if (!n || n.ai_score == null) return null
@@ -255,7 +255,7 @@
           </div>
         </div>
         <div class="card panel">
-          <div class="panel-head"><div><h2>AI first pass</h2><p class="muted small">Model: ${esc(d.settings.ai_model || '—')} · ${d.settings.ai_review_enabled === '1' ? 'enabled' : 'disabled'}</p></div><span class="badge badge-ai">🤖</span></div>
+          <div class="panel-head"><div><h2>Hack Club AI first pass</h2><p class="muted small">Model: ${esc(d.settings.ai_model || '—')} · ${d.settings.ai_review_enabled === '1' ? 'enabled' : 'disabled'}</p></div><span class="badge badge-ai">🤖</span></div>
           <div class="kv-list">
             <div class="k">Reviewed by AI</div><div class="v">${num(ai.length)}</div>
             <div class="k">Auto-approved (≤ ${esc(d.settings.ai_auto_approve_max || '4')})</div><div class="v">${num(aiApproved)}</div>
@@ -321,7 +321,7 @@
         <span class="muted small">${num(rows.length)} of ${num(d.notes.length)} notes</span>
       </div>
       <div class="table-wrap">
-        ${rows.length === 0 ? '<div class="empty-state">No notes match that filter.</div>' : `<table class="data"><thead><tr><th>#</th><th>From → to</th><th>Note</th><th>Status</th><th>AI review</th><th>Created</th></tr></thead><tbody>${rows.map(noteRow).join('')}</tbody></table>`}
+        ${rows.length === 0 ? '<div class="empty-state">No notes match that filter.</div>' : `<table class="data"><thead><tr><th>#</th><th>From → to</th><th>Note</th><th>Status</th><th>Hack Club AI</th><th>Created</th></tr></thead><tbody>${rows.map(noteRow).join('')}</tbody></table>`}
       </div>`
   }
 
@@ -345,9 +345,6 @@
         actions.push({ label: 'Reject…', cls: 'btn-danger', onClick: () => openRejectModal(n, 'note') })
       }
       if (n.status === 'approved') actions.push({ label: 'Retract…', cls: 'btn-danger', onClick: () => openRetractModal(n) })
-      if ((n.status === 'approved' || n.status === 'rejected') && (n.ai_decision === 'approved' || n.ai_decision === 'rejected')) {
-        actions.push({ label: 'Return to manual review', cls: 'btn-secondary', onClick: () => doNoteAction(n.id, 'return_to_manual') })
-      }
     } else {
       actions.push({ label: `Open bulk group #${n.bulk_group}`, cls: 'btn-secondary', onClick: () => { closeModal(); state.section = 'bulk'; render() } })
     }
@@ -363,7 +360,7 @@
           <div class="k">Created</div><div class="v">${esc(fmtDate(n.created_at))}</div>
           <div class="k">Reviewed</div><div class="v">${esc(n.reviewed_by || '—')} ${n.reviewed_at ? '· ' + esc(fmtDate(n.reviewed_at)) : ''}</div>
           ${n.reject_reason ? `<div class="k">Reject reason</div><div class="v">${esc(n.reject_reason)}${n.reject_detail ? ' — ' + esc(n.reject_detail) : ''}</div>` : ''}
-          ${n.ai_score != null ? `<div class="k">AI review</div><div class="v">badness ${esc(n.ai_score)}/10 (${esc(n.ai_decision)})${n.ai_note ? ' — ' + esc(n.ai_note) : ''}<div class="muted small">${esc(n.ai_model || '')}</div></div>` : ''}
+          ${n.ai_score != null ? `<div class="k">Hack Club AI review</div><div class="v">badness ${esc(n.ai_score)}/10 (${esc(n.ai_decision)})${n.ai_note ? ' — ' + esc(n.ai_note) : ''}<div class="muted small">${esc(n.ai_model || '')}</div></div>` : ''}
           ${n.sent_at ? `<div class="k">Delivered</div><div class="v">${esc(fmtDate(n.sent_at))}</div>` : ''}
         </div>`,
       actions,
@@ -435,9 +432,6 @@
         actions.push(`<button class="btn btn-primary btn-sm" data-bulk-approve="${g.id}">Approve all ${g.note_count}</button>`)
         actions.push(`<button class="btn btn-danger btn-sm" data-bulk-reject="${g.id}">Reject all ${g.note_count}</button>`)
       }
-      if ((g.approved_by === 'ai') || (g.reject_reason || '').startsWith('AI:')) {
-        actions.push(`<button class="btn btn-secondary btn-sm" data-bulk-return="${g.id}">Return to manual review</button>`)
-      }
       return `<div class="card bulk-card">
         <div class="bulk-head">
           <div class="tag-row">${bulkBadge(g.status)} <span class="badge">${esc(g.note_count)} notes</span> ${ai ? aiBadge(ai) : ''}</div>
@@ -446,7 +440,7 @@
         <div class="bulk-meta"><span>From ${esc((notes[0] && notes[0].sender_label) || g.sender_id)} <span class="mono">${esc(g.sender_id)}</span></span>${g.anonymous === 1 ? '<span>· anonymous publicly</span>' : ''}${g.approved_by ? `<span>· decided by ${esc(g.approved_by === 'ai' ? 'AI' : g.approved_by)}</span>` : ''}</div>
         <div class="bulk-body">${esc(g.body)}</div>
         <div class="recipient-list">${recipients}</div>
-        ${ai && ai.ai_note ? `<p class="muted small" style="margin:10px 0 0">🤖 AI note: ${esc(ai.ai_note)}</p>` : ''}
+        ${ai && ai.ai_note ? `<p class="muted small" style="margin:10px 0 0">🤖 Hack Club AI note: ${esc(ai.ai_note)}</p>` : ''}
         ${g.reject_reason ? `<p class="muted small" style="margin:10px 0 0">Rejected: ${esc(g.reject_reason)}${g.reject_detail ? ' — ' + esc(g.reject_detail) : ''}</p>` : ''}
         ${actions.length ? `<div class="panel-actions">${actions.join('')}</div>` : ''}
       </div>`
@@ -462,11 +456,6 @@
     document.querySelectorAll('[data-bulk-reject]').forEach((b) => b.addEventListener('click', () => {
       const g = state.data.bulkGroups.find((x) => String(x.id) === b.dataset.bulkReject)
       if (g) openRejectModal(g, 'bulk')
-    }))
-    document.querySelectorAll('[data-bulk-return]').forEach((b) => b.addEventListener('click', async () => {
-      b.disabled = true
-      try { await post(`/admin/api/bulk/${b.dataset.bulkReturn}/return_to_manual`); toast('Returned to manual review'); await reload() }
-      catch (err) { toast(err.message, true); b.disabled = false }
     }))
   }
 
@@ -582,7 +571,7 @@
           </div>
         </div>
         <div class="card panel">
-          <div class="panel-head"><div><h2>AI review</h2><p class="muted small">Hack Club AI first pass. Auto-approve at or below, auto-reject at or above.</p></div><span class="badge badge-ai">🤖</span></div>
+          <div class="panel-head"><div><h2>Hack Club AI review</h2><p class="muted small">Hack Club AI first pass. Auto-approve at or below, auto-reject at or above.</p></div><span class="badge badge-ai">🤖</span></div>
           <div class="settings-grid">
             ${check('ai_review_enabled', 'Enable AI first-pass review', 'Requires the HACKCLUB_AI_API_KEY secret on Orchard.')}
             <label class="field"><span>Model</span><input class="input mono" name="ai_model" value="${esc(s.ai_model || 'mistralai/mistral-nemo')}"></label>
