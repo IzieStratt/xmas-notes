@@ -352,7 +352,7 @@ const DRAFTS = {
   deliveryFallback: 'your christmas notes have arrived!',
   deliveryFallbackOne: 'a christmas note has arrived!',
   homeArrival: 'They all arrive together at midnight on 25 December, in your timezone.',
-  creditLine: 'made by <@U0AEYDUCLKF> and <@U078VN0UU2K> · inspired by hugs bot by <@U09D42Q0ARJ>',
+  creditLine: 'made by <@U0AEYDUCLKF> and <@U078VN0UU2K> · inspired by hugs bot by <@U09D42Q0ARJ> · hosted by <@U09A2B4JQ0G|@wkc>',
   thanksButton: 'say thanks',
   autoAddedToChannel:
     'hey I added you to <#{help_channel}> - you can leave if you want but it should help :)',

@@ -48,7 +48,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'referrer-policy': 'same-origin',
   'x-frame-options': 'DENY',
   'content-security-policy':
-    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'",
+    "default-src 'self'; img-src 'self' data: https://cachet.hackclub.com https://*.slack-edge.com; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https://cachet.hackclub.com; font-src 'self'; frame-ancestors 'none'",
 }
 
 function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
@@ -860,6 +860,7 @@ function renderHomePage(loggedIn: boolean): string {
       ${loggedIn ? `<a href="/admin">open dashboard</a>` : `<a href="/login">admin login</a>`}
       <a href="/status.json">status</a>
       <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>
+      <span>made by <a href="https://jacob.navaratne.uk/">Jacob Navaratne</a> &amp; <a href="https://yershon.dev/">Freddie Yershon</a></span>
       <a href="https://hackclub.slack.com/team/U09A2B4JQ0G">hosted by @wkc</a>`
   return `<!doctype html>
 <html lang="en">
@@ -948,6 +949,12 @@ function renderLoginPage(): string {
     <button class="link-btn" id="login-back-btn" type="button">use a different account</button>
   </form>
   <p class="error hidden" id="login-error" role="alert"></p>
+  <div class="foot login-foot">
+    <a href="/status.json">status</a>
+    <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>
+    <span>made by <a href="https://jacob.navaratne.uk/">Jacob Navaratne</a> &amp; <a href="https://yershon.dev/">Freddie Yershon</a></span>
+    <a href="https://hackclub.slack.com/team/U09A2B4JQ0G">hosted by @wkc</a>
+  </div>
 </main>
 <script src="/site/public.js"></script>
 </body>
@@ -973,6 +980,7 @@ function renderAdminPage(): string {
 <title>Admin · Christmas Notes</title>
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
 <link rel="stylesheet" href="/site/styles.css">
+<link rel="stylesheet" href="/site/admin-theme.css">
 </head>
 <body class="admin-body">
 <div class="admin-shell">
@@ -983,9 +991,9 @@ function renderAdminPage(): string {
       ${nav.map(([id, label, icon]) => `<button type="button" class="nav-item" data-section="${id}"><span class="nav-icon">${icon}</span><span>${label}</span></button>`).join('')}
     </nav>
     <div class="sidebar-foot">
-      <div class="user-chip" id="user-chip"><span class="avatar-dot">🎅</span><div><div class="user-name" id="user-name">—</div><div class="user-role" id="user-role">Admin</div></div></div>
+      <div class="user-chip" id="user-chip"><img class="avatar-img" id="user-avatar" alt=""><div><div class="user-name" id="user-name">—</div><div class="user-role" id="user-role">Admin</div></div></div>
       <button type="button" class="btn btn-ghost btn-sm btn-block" id="logout-btn">Log out</button>
-      <div class="admin-credit">hosted by <a href="https://hackclub.slack.com/team/U09A2B4JQ0G" target="_blank" rel="noopener">@wkc</a></div>
+      <div class="admin-credit">made by <a href="https://jacob.navaratne.uk/" target="_blank" rel="noopener">Jacob Navaratne</a> &amp; <a href="https://yershon.dev/" target="_blank" rel="noopener">Freddie Yershon</a><br>hosted by <a href="https://hackclub.slack.com/team/U09A2B4JQ0G" target="_blank" rel="noopener">@wkc</a></div>
     </div>
   </aside>
   <main class="admin-main">

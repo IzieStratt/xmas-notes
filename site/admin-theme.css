@@ -1,0 +1,183 @@
+/* Admin theme: matches the simple public site (neutral surfaces, one rose
+   accent, Allo, hairline borders, quiet radii). Loaded after styles.css so
+   these tokens override the old evergreen palette. */
+
+:root {
+  --bg-app: #ffffff;
+  --bg-sheet: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-raised: #ffffff;
+  --bg-sunken: #f5f5f5;
+  --bg-hover: #f5f5f5;
+  --bg-active: #e5e5e5;
+  --text-default: #171717;
+  --text-muted: #737373;
+  --text-faint: #8f8f8f;
+  --border-default: #e5e5e5;
+  --border-strong: #d4d4d4;
+  --accent: #e11d48;
+  --accent-hover: #be123c;
+  --accent-soft: #ffe4e6;
+  --accent-contrast: #ffffff;
+  --on-accent: #ffffff;
+  --crimson: #be123c;
+  --crimson-soft: #ffe4e6;
+  --gold: #a16207;
+  --gold-soft: #fef9c3;
+  --green: #15803d;
+  --green-soft: #dcfce7;
+  --amber: #b45309;
+  --amber-soft: #fef3c7;
+  --blue: #1d4ed8;
+  --blue-soft: #dbeafe;
+  --radius-control: 0.375rem;
+  --radius-card: 0.5rem;
+  --radius-panel: 0.75rem;
+  --radius-widget: 1rem;
+  --shadow-raised: 0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-glass: 0 0 0 1px var(--border-default), 0 18px 40px -28px rgb(0 0 0 / 0.25);
+  --shadow-card: 0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 0.03);
+  --glass: color-mix(in oklab, var(--bg-sheet) 90%, transparent);
+  --bar: #e11d48;
+  --bar-hover: #be123c;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg-app: #0a0a0a;
+    --bg-sheet: #0a0a0a;
+    --bg-surface: #171717;
+    --bg-raised: #171717;
+    --bg-sunken: #171717;
+    --bg-hover: #262626;
+    --bg-active: #333333;
+    --text-default: #f5f5f5;
+    --text-muted: #a3a3a3;
+    --text-faint: #808080;
+    --border-default: #262626;
+    --border-strong: #404040;
+    --accent: #fb7185;
+    --accent-hover: #fda4af;
+    --accent-soft: #3b0d16;
+    --accent-contrast: #0a0a0a;
+    --on-accent: #0a0a0a;
+    --crimson: #fb7185;
+    --crimson-soft: #3b0d16;
+    --gold: #facc15;
+    --gold-soft: #332a17;
+    --green: #4ade80;
+    --green-soft: #0f2a1a;
+    --amber: #fbbf24;
+    --amber-soft: #2b2213;
+    --blue: #93c5fd;
+    --blue-soft: #162536;
+    --shadow-raised: 0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 0.3);
+    --shadow-glass: 0 0 0 1px var(--border-default), 0 18px 40px -24px rgb(0 0 0 / 0.7);
+    --shadow-card: 0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 0.25);
+    --glass: color-mix(in oklab, var(--bg-sheet) 88%, transparent);
+    --bar: #fb7185;
+    --bar-hover: #fda4af;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='light'] { color-scheme: light; }
+
+:root[data-theme='dark'] {
+  --bg-app: #0a0a0a;
+  --bg-sheet: #0a0a0a;
+  --bg-surface: #171717;
+  --bg-raised: #171717;
+  --bg-sunken: #171717;
+  --bg-hover: #262626;
+  --bg-active: #333333;
+  --text-default: #f5f5f5;
+  --text-muted: #a3a3a3;
+  --text-faint: #808080;
+  --border-default: #262626;
+  --border-strong: #404040;
+  --accent: #fb7185;
+  --accent-hover: #fda4af;
+  --accent-soft: #3b0d16;
+  --accent-contrast: #0a0a0a;
+  --on-accent: #0a0a0a;
+  --crimson: #fb7185;
+  --crimson-soft: #3b0d16;
+  --gold: #facc15;
+  --gold-soft: #332a17;
+  --green: #4ade80;
+  --green-soft: #0f2a1a;
+  --amber: #fbbf24;
+  --amber-soft: #2b2213;
+  --blue: #93c5fd;
+  --blue-soft: #162536;
+  --shadow-raised: 0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-glass: 0 0 0 1px var(--border-default), 0 18px 40px -24px rgb(0 0 0 / 0.7);
+  --shadow-card: 0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 0.25);
+  --glass: color-mix(in oklab, var(--bg-sheet) 88%, transparent);
+  --bar: #fb7185;
+  --bar-hover: #fda4af;
+  color-scheme: dark;
+}
+
+.admin-body { background: var(--bg-app); }
+.sidebar { background: var(--bg-app); }
+.btn-primary { box-shadow: none; }
+.card, .panel { background: var(--bg-surface); }
+
+/* Cachet avatars + profile lines */
+.avatar-img {
+  display: block;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--bg-sunken);
+}
+.avatar-img.sm { width: 22px; height: 22px; }
+.avatar-img.lg { width: 40px; height: 40px; }
+.avatar-img.xl { width: 48px; height: 48px; }
+.avatar-img.broken { display: none; }
+.person-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.person-text { min-width: 0; }
+.person-name { font-weight: 600; overflow-wrap: anywhere; }
+.person-meta { display: block; margin-top: 1px; color: var(--text-muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.person-line { display: inline-flex; align-items: center; gap: 8px; min-width: 0; text-align: left; }
+.person-line .person-meta { margin-top: 0; }
+.audit-actor { display: inline-flex; align-items: center; gap: 6px; }
+
+.admin-credit { text-align: center; font-size: 11px; line-height: 1.35; color: var(--text-faint); }
+.admin-credit a { color: inherit; }
+.admin-credit a:hover { color: var(--text-default); }
+
+/* Mobile admin: keep the nav, account actions and modal usable at phone widths. */
+@media (max-width: 860px) {
+  .sidebar-foot { flex-direction: column; align-items: flex-end; gap: 4px; }
+  .sidebar-foot .btn { height: 28px; }
+  .admin-credit { text-align: right; font-size: 10px; max-width: 21ch; }
+}
+@media (max-width: 700px) {
+  .admin-main { padding: 0 12px 40px; }
+  .admin-topbar { min-height: 64px; padding: 10px 0; }
+  .admin-topbar h1 { font-size: 19px; }
+  .panel { padding: 14px; }
+  .bulk-card { padding: 14px; }
+  .toolbar { flex-direction: column; align-items: stretch; }
+  .toolbar .input { max-width: none; }
+  .table-wrap { border-radius: var(--radius-panel); }
+  table.data { font-size: 12.5px; }
+  table.data th, table.data td { padding: 8px 9px; }
+  .kv-list { grid-template-columns: 1fr; }
+  .kv-list > div { padding: 6px 0; }
+  .kv-list > div:nth-child(-n + 2) { border-top: 1px solid var(--border-default); }
+  .kv-list > div:first-child { border-top: 0; }
+  .modal-root { padding: 8px; align-items: end; }
+  .modal-card { width: 100%; max-height: 92vh; padding: 16px 14px 14px; border-radius: var(--radius-panel); }
+  .modal-actions { flex-direction: column-reverse; align-items: stretch; }
+  .modal-actions .btn { width: 100%; }
+  .toast-root { left: 12px; right: 12px; bottom: 12px; }
+  .cell-body { max-width: 220px; }
+  .settings-grid { gap: 10px; }
+}

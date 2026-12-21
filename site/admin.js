@@ -23,6 +23,151 @@
     })
   }
 
+  // --- Cachet profiles -----------------------------------------------------
+  // Profile info comes from /users/<slack-id>; avatars come from
+  // /users/<slack-id>/r (Cachet redirects that to the Slack avatar).
+  const CACHET_USERS = 'https://cachet.hackclub.com/users/'
+  const PROFILE_TTL_MS = 6 * 60 * 60 * 1000
+  const PROFILE_STORE_KEY = 'xmas-cachet-profiles'
+  const SLACK_ID_RE = /^[UW][A-Z0-9]{8,}$/
+  const profileCache = new Map()
+  const profilePending = new Map()
+  const profileQueue = []
+  let profileActive = 0
+  let profileSaveTimer = null
+
+  function avatarUrl(id) {
+    return id ? CACHET_USERS + encodeURIComponent(id) + '/r' : ''
+  }
+  function loadSavedProfiles() {
+    try {
+      const raw = localStorage.getItem(PROFILE_STORE_KEY)
+      if (!raw) return
+      const saved = JSON.parse(raw)
+      if (!saved || saved.expires < Date.now() || !saved.data) return
+      for (const [id, p] of Object.entries(saved.data)) if (p) profileCache.set(id, p)
+    } catch (err) {}
+  }
+  function saveProfilesSoon() {
+    if (profileSaveTimer) return
+    profileSaveTimer = setTimeout(() => {
+      profileSaveTimer = null
+      try {
+        const data = {}
+        let n = 0
+        for (const [id, p] of profileCache) {
+          if (!p || n >= 600) continue
+          data[id] = p
+          n++
+        }
+        localStorage.setItem(PROFILE_STORE_KEY, JSON.stringify({ expires: Date.now() + PROFILE_TTL_MS, data }))
+      } catch (err) {}
+    }, 400)
+  }
+  function profileName(p, fallback) {
+    if (!p) return fallback || ''
+    return p.displayName || p.realName || fallback || ''
+  }
+  function profileMeta(p, id) {
+    if (!p) return id || ''
+    const parts = []
+    if (p.realName && p.realName !== p.displayName) parts.push(p.realName)
+    if (p.pronouns) parts.push(p.pronouns)
+    if (id) parts.push(id)
+    return parts.join(' · ')
+  }
+  function applyProfile(id, p) {
+    if (!SLACK_ID_RE.test(id)) return
+    document.querySelectorAll(`[data-pname="${id}"]`).forEach((el) => {
+      const text = profileName(p, el.dataset.fallback || el.textContent || id)
+      if (text) el.textContent = text
+    })
+    document.querySelectorAll(`[data-pmeta="${id}"]`).forEach((el) => {
+      el.textContent = profileMeta(p, id)
+    })
+  }
+  function pumpProfiles() {
+    while (profileActive < 8 && profileQueue.length > 0) {
+      const job = profileQueue.shift()
+      profileActive++
+      ;(async () => {
+        let p = null
+        try {
+          const ctrl = new AbortController()
+          const timer = setTimeout(() => ctrl.abort(), 6000)
+          const res = await fetch(CACHET_USERS + encodeURIComponent(job.id), { signal: ctrl.signal })
+          clearTimeout(timer)
+          if (res.ok) {
+            const j = await res.json()
+            if (j && typeof j === 'object') {
+              p = {
+                displayName: String(j.displayName || ''),
+                realName: String(j.realName || ''),
+                pronouns: String(j.pronouns || ''),
+              }
+            }
+          }
+        } catch (err) {
+          p = null
+        }
+        job.id && profileCache.set(job.id, p)
+        if (p) saveProfilesSoon()
+        applyProfile(job.id, p)
+        job.waiters.forEach((fn) => { try { fn(p) } catch (err) {} })
+      })().finally(() => {
+        profileActive--
+        pumpProfiles()
+      })
+    }
+  }
+  function loadProfile(id) {
+    if (!id || !SLACK_ID_RE.test(id)) return Promise.resolve(null)
+    if (profileCache.has(id)) {
+      const p = profileCache.get(id)
+      applyProfile(id, p)
+      return Promise.resolve(p)
+    }
+    if (profilePending.has(id)) return profilePending.get(id)
+    const promise = new Promise((resolve) => {
+      profileQueue.push({ id, waiters: [resolve] })
+      pumpProfiles()
+    }).then((p) => {
+      profilePending.delete(id)
+      applyProfile(id, p)
+      return p
+    })
+    profilePending.set(id, promise)
+    return promise
+  }
+  function loadProfiles(ids) {
+    const unique = [...new Set((ids || []).filter((id) => id && SLACK_ID_RE.test(id)))]
+    unique.forEach((id) => { loadProfile(id) })
+  }
+  function hydrateVisibleProfiles() {
+    const d = state.data
+    if (!d) return
+    const ids = new Set()
+    if (d.user && d.user.userId) ids.add(d.user.userId)
+    if (state.section === 'people') {
+      for (const p of filteredPeople(d)) ids.add(p.user_id)
+    } else if (state.section === 'notes') {
+      for (const n of filteredNotes(d)) {
+        ids.add(n.sender_id)
+        ids.add(n.recipient_id)
+      }
+    } else if (state.section === 'bulk') {
+      for (const g of d.bulkGroups || []) ids.add(g.sender_id)
+    } else if (state.section === 'activity') {
+      for (const a of d.audit || []) if (a.actor_id) ids.add(a.actor_id)
+    }
+    loadProfiles([...ids])
+  }
+  loadSavedProfiles()
+  document.addEventListener('error', (e) => {
+    const el = e.target
+    if (el && el.tagName === 'IMG' && el.classList.contains('avatar-img')) el.classList.add('broken')
+  }, true)
+
   const SECTION_META = {
     overview: ['Overview', 'A quiet snapshot of the whole event.'],
     notes: ['Notes', 'Every note, newest first. Approve, reject or retract.'],
@@ -205,8 +350,22 @@
       b.classList.toggle('active', b.dataset.section === state.section)
     })
     if (state.data && state.data.user) {
-      document.getElementById('user-name').textContent = state.data.user.label || state.data.user.userId
-      document.getElementById('user-role').textContent = state.data.user.isOwner ? 'Owner' : 'Admin'
+      const u = state.data.user
+      const baseRole = u.isOwner ? 'Owner' : 'Admin'
+      const avatar = document.getElementById('user-avatar')
+      if (avatar && u.userId) {
+        avatar.classList.remove('broken')
+        if (avatar.getAttribute('src') !== avatarUrl(u.userId)) avatar.src = avatarUrl(u.userId)
+      }
+      document.getElementById('user-name').textContent = u.label || u.userId
+      document.getElementById('user-role').textContent = baseRole
+      loadProfile(u.userId).then((p) => {
+        if (!p || !state.data || !state.data.user || state.data.user.userId !== u.userId) return
+        const nameEl = document.getElementById('user-name')
+        const roleEl = document.getElementById('user-role')
+        if (nameEl) nameEl.textContent = profileName(p, u.label || u.userId)
+        if (roleEl) roleEl.textContent = [p.pronouns, baseRole].filter(Boolean).join(' · ')
+      })
     }
   }
 
@@ -223,6 +382,7 @@
     else if (state.section === 'activity') c.innerHTML = viewActivity(d)
     else if (state.section === 'backups') c.innerHTML = viewBackups(d)
     else if (state.section === 'orchard') c.innerHTML = viewOrchard(d)
+    hydrateVisibleProfiles()
   }
 
   function viewOverview(d) {
@@ -300,11 +460,18 @@
     })
   }
 
+  function personLine(id, label, cls) {
+    const fallback = label || id || ''
+    return `<span class="person-line"><img class="avatar-img ${cls || 'sm'}" src="${esc(avatarUrl(id))}" alt="" loading="lazy"><span><span class="person-name" data-pname="${esc(id)}" data-fallback="${esc(fallback)}">${esc(fallback)}</span><span class="person-meta" data-pmeta="${esc(id)}">${esc(id)}</span></span></span>`
+  }
+
   function noteRow(n) {
     const bulk = n.bulk_group ? `<span class="badge badge-gold">Bulk #${esc(n.bulk_group)}</span>` : ''
+    const sender = n.sender_label || n.sender_id
+    const recipient = n.recipient_label || n.recipient_id
     return `<tr data-note="${esc(n.id)}" class="clickable">
       <td class="cell-nowrap mono muted">#${esc(n.id)}</td>
-      <td>${esc(n.sender_label || n.sender_id)}${n.anonymous ? ' <span class="badge">anon</span>' : ''}<div class="muted small">→ ${esc(n.recipient_label || n.recipient_id)}</div></td>
+      <td><div class="person-cell"><img class="avatar-img sm" src="${esc(avatarUrl(n.sender_id))}" alt="" loading="lazy"><div class="person-text"><div><span class="person-name" data-pname="${esc(n.sender_id)}" data-fallback="${esc(sender)}">${esc(sender)}</span>${n.anonymous ? ' <span class="badge">anon</span>' : ''}</div><div class="muted small">→ <span data-pname="${esc(n.recipient_id)}" data-fallback="${esc(recipient)}">${esc(recipient)}</span></div></div></div></td>
       <td><div class="cell-body">${esc(n.body || '')}</div>${bulk}</td>
       <td>${statusBadge(n.status)}</td>
       <td>${aiBadge(n)}</td>
@@ -329,7 +496,7 @@
 
   function bindNotes() {
     const search = document.getElementById('notes-search')
-    if (search) search.addEventListener('input', () => { state.notesQuery = search.value; const c = document.getElementById('content'); c.innerHTML = viewNotes(state.data); bindNotes(); const el = document.getElementById('notes-search'); el.focus(); el.setSelectionRange(el.value.length, el.value.length) })
+    if (search) search.addEventListener('input', () => { state.notesQuery = search.value; const c = document.getElementById('content'); c.innerHTML = viewNotes(state.data); bindNotes(); hydrateVisibleProfiles(); const el = document.getElementById('notes-search'); el.focus(); el.setSelectionRange(el.value.length, el.value.length) })
     const sel = document.getElementById('notes-status')
     if (sel) sel.addEventListener('change', () => { state.notesStatus = sel.value; render() })
     document.querySelectorAll('#content tr[data-note]').forEach((tr) => tr.addEventListener('click', () => {
@@ -357,8 +524,8 @@
         <div class="tag-row" style="margin-bottom:10px">${statusBadge(n.status)} ${n.anonymous ? '<span class="badge">anonymous</span>' : ''} ${n.bulk_group ? `<span class="badge badge-gold">bulk #${esc(n.bulk_group)}</span>` : ''} ${aiBadge(n)}</div>
         <div class="note-detail-body">${esc(n.body || '')}</div>
         <div class="kv-list">
-          <div class="k">From</div><div class="v">${esc(n.sender_label || n.sender_id)} <span class="muted mono">${esc(n.sender_id)}</span></div>
-          <div class="k">To</div><div class="v">${esc(n.recipient_label || n.recipient_id)} <span class="muted mono">${esc(n.recipient_id)}</span></div>
+          <div class="k">From</div><div class="v">${personLine(n.sender_id, n.sender_label)}</div>
+          <div class="k">To</div><div class="v">${personLine(n.recipient_id, n.recipient_label)}</div>
           <div class="k">Created</div><div class="v">${esc(fmtDate(n.created_at))}</div>
           <div class="k">Reviewed</div><div class="v">${esc(n.reviewed_by || '—')} ${n.reviewed_at ? '· ' + esc(fmtDate(n.reviewed_at)) : ''}</div>
           ${n.reject_reason ? `<div class="k">Reject reason</div><div class="v">${esc(n.reject_reason)}${n.reject_detail ? ' — ' + esc(n.reject_detail) : ''}</div>` : ''}
@@ -367,6 +534,7 @@
         </div>`,
       actions,
     })
+    loadProfiles([n.sender_id, n.recipient_id])
   }
 
   async function doNoteAction(id, action, body) {
@@ -428,6 +596,7 @@
     return groups.map((g) => {
       const notes = (d.notes || []).filter((n) => n.bulk_group === g.id)
       const ai = bulkAi(d, g.id)
+      const senderLabel = (notes[0] && notes[0].sender_label) || g.sender_id
       const recipients = notes.map((n) => `<span class="badge">${esc(n.recipient_label || n.recipient_id)}</span>`).join('')
       const actions = []
       if (g.status === 'pending_review') {
@@ -439,7 +608,7 @@
           <div class="tag-row">${bulkBadge(g.status)} <span class="badge">${esc(g.note_count)} notes</span> ${ai ? aiBadge(ai) : ''}</div>
           <span class="muted small">${esc(fmtDate(g.created_at))}</span>
         </div>
-        <div class="bulk-meta"><span>From ${esc((notes[0] && notes[0].sender_label) || g.sender_id)} <span class="mono">${esc(g.sender_id)}</span></span>${g.anonymous === 1 ? '<span>· anonymous publicly</span>' : ''}${g.approved_by ? `<span>· decided by ${esc(g.approved_by === 'ai' ? 'AI' : g.approved_by)}</span>` : ''}</div>
+        <div class="bulk-meta"><span>From</span>${personLine(g.sender_id, senderLabel)}${g.anonymous === 1 ? '<span>· anonymous publicly</span>' : ''}${g.approved_by ? `<span>· decided by ${esc(g.approved_by === 'ai' ? 'AI' : g.approved_by)}</span>` : ''}</div>
         <div class="bulk-body">${esc(g.body)}</div>
         <div class="recipient-list">${recipients}</div>
         ${ai && ai.ai_note ? `<p class="muted small" style="margin:10px 0 0">🤖 Hack Club AI note: ${esc(ai.ai_note)}</p>` : ''}
@@ -495,13 +664,14 @@
               ? `<button class="btn btn-secondary btn-sm" data-person="opt_in" data-id="${esc(p.user_id)}">Opt in</button>`
               : `<button class="btn btn-secondary btn-sm" data-person="opt_out" data-id="${esc(p.user_id)}">Opt out</button>`)
           }
-          return `<tr><td><strong>${esc(p.label || p.user_id)}</strong><div class="muted small mono">${esc(p.user_id)}</div>${p.banned && p.banned_reason ? `<div class="muted small">Reason: ${esc(p.banned_reason)}</div>` : ''}</td><td><div class="tag-row">${flags || '<span class="muted small">—</span>'}</div></td><td class="muted small cell-nowrap">${esc(fmtDay(p.first_seen))}</td><td><div class="cell-actions">${acts.join('') || '<span class="muted small">—</span>'}</div></td></tr>`
+          const label = p.label || p.user_id
+          return `<tr><td><div class="person-cell"><img class="avatar-img" src="${esc(avatarUrl(p.user_id))}" alt="" loading="lazy"><div class="person-text"><div class="person-name" data-pname="${esc(p.user_id)}" data-fallback="${esc(label)}">${esc(label)}</div><div class="person-meta" data-pmeta="${esc(p.user_id)}">${esc(p.user_id)}</div>${p.banned && p.banned_reason ? `<div class="muted small">Reason: ${esc(p.banned_reason)}</div>` : ''}</div></div></td><td><div class="tag-row">${flags || '<span class="muted small">—</span>'}</div></td><td class="muted small cell-nowrap">${esc(fmtDay(p.first_seen))}</td><td><div class="cell-actions">${acts.join('') || '<span class="muted small">—</span>'}</div></td></tr>`
         }).join('')}</tbody></table>`}
       </div>`
   }
   function bindPeople() {
     const search = document.getElementById('people-search')
-    if (search) search.addEventListener('input', () => { state.peopleQuery = search.value; document.getElementById('content').innerHTML = viewPeople(state.data); bindPeople(); const el = document.getElementById('people-search'); el.focus(); el.setSelectionRange(el.value.length, el.value.length) })
+    if (search) search.addEventListener('input', () => { state.peopleQuery = search.value; document.getElementById('content').innerHTML = viewPeople(state.data); bindPeople(); hydrateVisibleProfiles(); const el = document.getElementById('people-search'); el.focus(); el.setSelectionRange(el.value.length, el.value.length) })
     document.querySelectorAll('[data-person]').forEach((b) => b.addEventListener('click', () => {
       const action = b.dataset.person
       const id = b.dataset.id
@@ -620,7 +790,7 @@
     return `<div class="grid-2">
       <div class="card panel">
         <div class="panel-head"><div><h2>Audit log</h2><p class="muted small">Admin actions, newest first</p></div></div>
-        ${audit.length === 0 ? '<div class="empty-state">Nothing logged yet.</div>' : audit.map((r) => `<div class="audit-row"><span class="audit-time">${esc(fmtDate(r.created_at))}</span><span><strong>${esc(r.actor_id)}</strong> ${esc(r.action)} ${r.target ? `<span class="mono">${esc(r.target)}</span>` : ''}${r.detail ? ` <span class="muted">${esc(r.detail)}</span>` : ''}</span></div>`).join('')}
+        ${audit.length === 0 ? '<div class="empty-state">Nothing logged yet.</div>' : audit.map((r) => `<div class="audit-row"><span class="audit-time">${esc(fmtDate(r.created_at))}</span><span><span class="audit-actor"><img class="avatar-img sm" src="${esc(avatarUrl(r.actor_id))}" alt="" loading="lazy"><strong data-pname="${esc(r.actor_id || '')}" data-fallback="${esc(r.actor_id || '')}">${esc(r.actor_id)}</strong></span> ${esc(r.action)} ${r.target ? `<span class="mono">${esc(r.target)}</span>` : ''}${r.detail ? ` <span class="muted">${esc(r.detail)}</span>` : ''}</span></div>`).join('')}
       </div>
       <div class="card panel">
         <div class="panel-head"><div><h2>Debug log</h2><p class="muted small">Latest bot diagnostics</p></div></div>
