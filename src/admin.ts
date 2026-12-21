@@ -98,6 +98,7 @@ const SETTINGS_FIELDS: SettingsField[] = [
   { block: 'block_set_paused', action: 'paused', key: 'submissions_paused', label: 'setPaused', kind: 'toggle' },
   { block: 'block_set_anon', action: 'anon', key: 'allow_anonymous', label: 'setAllowAnonymous', kind: 'toggle' },
   { block: 'block_set_withdraw', action: 'withdraw', key: 'allow_withdraw', label: 'setAllowWithdraw', kind: 'toggle' },
+  { block: 'block_set_edit', action: 'edit', key: 'allow_edit', label: 'setAllowEdit', kind: 'toggle' },
   { block: 'block_set_nudge', action: 'nudge', key: 'queue_nudge', label: 'setQueueNudge', kind: 'toggle' },
   { block: 'block_set_allowlist', action: 'allowlist', key: 'sender_allowlist', label: 'setSenderAllowlist', kind: 'users', hint: 'setAllowlistHint', optional: true },
   { block: 'block_set_bulk', action: 'bulk', key: 'bulk_access', label: 'setBulkAccess', kind: 'users', hint: 'setBulkAccessHint', optional: true },

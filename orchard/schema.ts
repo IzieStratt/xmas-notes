@@ -248,6 +248,7 @@ INSERT INTO settings (key, value) VALUES
   ('submissions_paused', '0'),
   ('allow_anonymous',    '1'),
   ('allow_withdraw',     '1'),
+  ('allow_edit',         '1'),
   ('sender_allowlist',   ''),
   ('cap_pair',           '3'),
   ('cap_sender',         '10'),

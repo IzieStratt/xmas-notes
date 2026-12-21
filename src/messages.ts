@@ -472,6 +472,7 @@ const DRAFTS = {
   setBulkAccess: 'Bulk notes (private access)',
   setBulkAccessHint: 'Who can see the Bulk tab. Private access only — normal members never see it, admins included unless added here.',
   setAllowWithdraw: 'Allow withdrawing after approval',
+  setAllowEdit: 'Allow editing a note after sending it in',
   setQueueNudge: 'Nudge the review channel when notes wait too long',
   setAiReview: 'Enable Hack Club AI first-pass review',
   setSenderAllowlist: 'Who may send notes',

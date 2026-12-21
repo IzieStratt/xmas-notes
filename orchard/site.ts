@@ -469,6 +469,7 @@ const BOOL_SETTINGS = [
   'submissions_paused',
   'allow_anonymous',
   'allow_withdraw',
+  'allow_edit',
   'queue_nudge',
   'ai_review_enabled',
 ] as const

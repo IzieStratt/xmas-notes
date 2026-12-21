@@ -553,6 +553,7 @@
               ${check('submissions_paused', 'Pause submissions')}
               ${check('allow_anonymous', 'Allow anonymous notes')}
               ${check('allow_withdraw', 'Allow withdrawing after approval')}
+              ${check('allow_edit', 'Allow editing a note after sending it in')}
               ${check('queue_nudge', 'Nudge the review channel when notes wait too long')}
               ${check('demo_on', 'Demo mode')}
             </div>
@@ -597,7 +598,7 @@
         if (!v) return toast('Fill in all schedule times.', true)
         body[key] = new Date(v).toISOString()
       }
-      for (const key of ['submissions_paused', 'allow_anonymous', 'allow_withdraw', 'queue_nudge', 'demo_on', 'ai_review_enabled']) {
+      for (const key of ['submissions_paused', 'allow_anonymous', 'allow_withdraw', 'allow_edit', 'queue_nudge', 'demo_on', 'ai_review_enabled']) {
         body[key] = fd.get(key) ? '1' : '0'
       }
       body.sender_allowlist = String(fd.get('sender_allowlist') || '')
