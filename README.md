@@ -10,10 +10,9 @@
 This a slack-contained bot used for sending optionally anon christmas notes to your friends, delivered on Christmas Day. 
 
 [![Hackatime](https://hackatime.hackclub.com/api/v1/badge/U0AEYDUCLKF/xmas-notes)](https://hackatime.hackclub.com/api/v1/badge/U0AEYDUCLKF/xmas-notes)
-![deploy](https://github.com/JacobNavaratne/xmas-notes/actions/workflows/deploy.yml/badge.svg)
 ![checks](https://github.com/JacobNavaratne/xmas-notes/actions/workflows/checks.yml/badge.svg)
 ![uptime](https://github.com/JacobNavaratne/xmas-notes/actions/workflows/uptime.yml/badge.svg)
-[![bot](https://img.shields.io/endpoint?url=https%3A%2F%2Fxmas-notes.jacob-navaratne.workers.dev%2Fstatus.json)](https://xmas-notes.jacob-navaratne.workers.dev/)
+[![bot](https://img.shields.io/endpoint?url=https%3A%2F%2F1cf832a46c-cad7fd.apps.willkitch.me%2Fstatus.json)](https://1cf832a46c-cad7fd.apps.willkitch.me/status.json)
 ![last commit](https://img.shields.io/github/last-commit/JacobNavaratne/xmas-notes)
 ![built with OpenCode](https://img.shields.io/badge/built%20with-OpenCode-111111)
 
@@ -46,11 +45,20 @@ As you can also see in the screenshots, there is an image of a message in the pu
 
 ## CI and Deploys
 
-- 10 Pr checks
-- auto deploys if on main branch through cloudflare
+- PR checks in `.github/workflows/checks.yml` (typecheck, tests, scripts and the Orchard bundle)
+- Production runs on **Orchard** (Node 22 server + managed Postgres + every-minute Orchard job). See [`orchard/README.md`](orchard/README.md) for architecture and deployment details.
+- Health check: `GET /status.json` on the Orchard URL (GitHub `uptime.yml` checks it every 10 minutes).
+- Slack request URLs (events, interactivity, `/send-note`) point at the Orchard URL; the Cloudflare Worker and D1 are retired (no cron trigger, `deploy.yml` removed). `wrangler.toml` is kept for legacy reference only.
 
-> [!WARNING]
-> migrations need D1:Edit on the token!
+### Managing the Orchard deployment
+
+- Orchard project: **xmas-notes** (slug `xmas-notes-orchard`)
+- Deployment: **xmas-notes** — `https://1cf832a46c-cad7fd.apps.willkitch.me/` (root is behind the Orchard login wall; `/slack/*`, `/img/*`, `/status.json` and `/bulk-template.csv` bypass it)
+- Database: Orchard Postgres **xmas-notes-db** (schema applied on boot from `orchard/schema.ts`; daily backup at ~03:20 UTC)
+- Cron job: **xmas-notes-cron** — `* * * * *`, `node dist-orchard/cron.js`, concurrency `forbid`. Pause/disable it to stop scheduled sends in an emergency.
+- Env vars: `DATABASE_URL` (Orchard-managed) plus secrets `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `HACKCLUB_CDN_KEY`; plain vars `OWNER_ID`, `REVIEW_CHANNEL_ID`, `HELP_CHANNEL_ID`, `DEMO_CHANNEL_ID`, `BUILD_TAG`.
+- Updating: push to `main`, then rebuild/redeploy the Orchard deployment (it builds the root `Dockerfile`). `BUILD_TAG` is posted once in the review channel on the next cron run.
+- Logs: Orchard deployment logs and job run logs.
 
 ## Admin + Demo 
 

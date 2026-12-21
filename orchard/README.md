@@ -1,7 +1,10 @@
 # Orchard version of xmas-notes
 
-This branch (`Orchard-version`) runs the same Slack bot on **Orchard** instead
-of Cloudflare Workers + D1. Nothing on `main` or Cloudflare is changed.
+Production runs the same Slack bot on **Orchard** instead of Cloudflare
+Workers + D1, as of 21 December 2026. `main` is the Orchard version. The old
+Cloudflare files (`wrangler.toml`, `src/index.ts` Worker entry) are kept for
+reference, but the Cloudflare cron trigger and deploy workflow are removed so
+nothing can send from the old Worker.
 
 ## What is different
 
@@ -55,20 +58,33 @@ Optional / same as the Worker (`src/index.ts` defaults are used if absent):
 - `OWNER_ID`, `REVIEW_CHANNEL_ID`, `HELP_CHANNEL_ID`, `DEMO_CHANNEL_ID`
 - `PORT` (default 3000), `BUILD_TAG`
 
-> No production Slack/CDN/Cloudflare keys are attached here. With secrets
-> unset the server starts, `/` and `/status.json` work, and Slack calls fail
-> only when an action actually tries to call Slack.
+Production has all of these attached as Orchard deployment env vars
+(`SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `HACKCLUB_CDN_KEY` are write-only
+secrets). With secrets unset the server still starts and answers health checks.
 
-## Deploying on Orchard
+## Production deployment
 
-- Build: Dockerfile at repo root, port 3000, `npm run orchard:build` bundles
+- Project: **xmas-notes** (slug `xmas-notes-orchard`)
+- Deployment: **xmas-notes** — `https://1cf832a46c-cad7fd.apps.willkitch.me/`
+  (root is behind Orchard ingress protection; `/status.json`, `/slack/events`,
+  `/slack/interactivity`, `/slack/commands`, `/img` and `/bulk-template.csv`
+  bypass it. Slack's Event Subscriptions URL is verified.)
+- Database: Orchard Postgres **xmas-notes-db** (1 GiB, daily backups ~03:20 UTC)
+- Cron job: **xmas-notes-cron** — `* * * * *`, type `app`, command
+  `node dist-orchard/cron.js`, concurrency `forbid`. Disable the job to stop
+  scheduled activity in an emergency.
+- Build: root `Dockerfile`; `npm run orchard:build` bundles
   `orchard/server.ts`, `orchard/cron.ts`, `orchard/migrate.ts` with esbuild
   (only `pg` stays external and is installed with `npm ci --omit=dev`).
-- Server start: `node dist-orchard/server.js`.
-- Cron job: type `app`, command `node dist-orchard/cron.js`, schedule
-  `* * * * *`, concurrency `forbid`.
-- Health check: `GET /` (200 only when Postgres answers `SELECT 1`), plus
-  `GET /status.json` for a shields.io badge.
+- Server start: `node dist-orchard/server.js` on port 3000.
+- Updating: merge to `main`, then rebuild/redeploy the Orchard deployment.
+  The server applies `orchard/schema.ts` (`CREATE ... IF NOT EXISTS`) on boot.
+- Health: `GET /status.json` (shields.io endpoint), and `GET /` inside the
+  deployment returns the bot health text (503 if Postgres is down).
+- Data migration (21 Dec 2026): D1 SQL dump → SQLite → gzipped NDJSON payload →
+  imported inside the deployment pod with `orchard-import.cjs` (truncates the
+  17 tables, inserts in batches, restores identity sequences, verifies counts).
+  The pre-migration backup is in iCloud Drive `xmas-notes-backup-2026-12-21/`.
 
 ## Local run
 

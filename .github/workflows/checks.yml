@@ -68,6 +68,21 @@ jobs:
           grep -q "scheduled" dist/index.js
           grep -q "fetch" dist/index.js
 
+  orchard:
+    name: build / orchard bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run orchard:build
+      - name: The orchard bundle must contain the three entrypoints
+        run: |
+          test -s dist-orchard/server.js
+          test -s dist-orchard/cron.js
+          test -s dist-orchard/migrate.js
+
   copy:
     name: copy / wording and titles
     runs-on: ubuntu-latest

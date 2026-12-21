@@ -19,10 +19,12 @@ jobs:
       - name: Health check
         id: health
         run: |
-          code=$(curl -sS -o /tmp/body -w '%{http_code}' --max-time 15 --retry 2 --retry-delay 5             https://xmas-notes.jacob-navaratne.workers.dev/ || echo 000)
+          code=$(curl -sS -o /tmp/body -w '%{http_code}' --max-time 15 --retry 2 --retry-delay 5 \
+            https://1cf832a46c-cad7fd.apps.willkitch.me/status.json || echo 000)
           echo "code=$code" >> "$GITHUB_OUTPUT"
           cat /tmp/body || true
           test "$code" = "200"
+          grep -q '"message":"up"' /tmp/body
 
       - name: Raise it in an issue
         if: failure()
@@ -36,7 +38,7 @@ jobs:
               `- status: \`${{ steps.health.outputs.code }}\``,
               `- run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`,
               '',
-              '<@U0AEYDUCLKF> the bot may be down — check Cloudflare.',
+              '<@U0AEYDUCLKF> the bot may be down — check Orchard (project xmas-notes, deployment xmas-notes).',
             ].join('\n')
             const open = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,

@@ -2,10 +2,10 @@ name = "xmas-notes"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 
-# Every minute: demo deliveries and christmas-morning batches both come off
-# this single tick.
-[triggers]
-crons = ["* * * * *"]
+# Legacy Cloudflare Worker config. Production now runs on Orchard (see
+# orchard/README.md). The every-minute cron lives on the Orchard job
+# "xmas-notes-cron" and this file intentionally has no [triggers] crons so a
+# stray wrangler deploy cannot re-enable the old Cloudflare cron.
 
 # Secrets live in Cloudflare (wrangler secret put NAME), never in the repo:
 #   SLACK_BOT_TOKEN       xoxb-...
