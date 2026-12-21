@@ -41,6 +41,37 @@ function capLine(note: Note, info: CardInfo): Block {
   return context(fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName }))
 }
 
+// The AI first-pass verdict, shown on every card that came through it. The
+// wording makes clear a model decided, not a person.
+export function aiBlocks(note: Note): Block[] {
+  if (note.ai_score == null || !note.ai_decision) return []
+  const score = note.ai_score
+  const noteText = note.ai_note ?? ''
+  switch (note.ai_decision) {
+    case 'approved':
+      return [section(fmt(M.aiAutoApprovedCard, { score, note: noteText }))]
+    case 'flagged':
+      return [section(fmt(M.aiFlaggedCard, { score, note: noteText }))]
+    case 'rejected':
+      return [section(fmt(M.aiAutoRejectedCard, { score, note: noteText }))]
+    case 'returned':
+      return [section(fmt(M.aiReturnedCard, { score }))]
+    default:
+      return []
+  }
+}
+
+function aiReturnButton(note: Note): Block | null {
+  if (note.ai_score == null) return null
+  if (note.ai_decision !== 'approved' && note.ai_decision !== 'rejected') return null
+  if (note.status !== 'approved' && note.status !== 'rejected') return null
+  return button({
+    action_id: 'ai_to_manual',
+    text: M.aiReturnButton,
+    value: String(note.id),
+  })
+}
+
 function reviewButtons(note: Note, info: CardInfo): Block {
   const images = viewImagesButton(note, info)
   return actions(
@@ -68,6 +99,7 @@ export function pendingCard(
   const blocks = [
     requestLine(note),
     ...quotedSections(note.body),
+    ...aiBlocks(note),
     capLine(note, info),
     reviewButtons(note, info),
   ]
@@ -82,9 +114,11 @@ export function pendingCard(
 
 export function approvedCard(note: Note, info: CardInfo): Block[] {
   const images = viewImagesButton(note, info)
+  const back = aiReturnButton(note)
   return [
     requestLine(note),
     ...quotedSections(note.body),
+    ...aiBlocks(note),
     capLine(note, info),
     section(
       fmt(M.cardApproved, {
@@ -94,20 +128,29 @@ export function approvedCard(note: Note, info: CardInfo): Block[] {
     ),
     actions(
       button({ action_id: 'review_retract', text: M.btnRetract, style: 'danger', value: String(note.id) }),
+      ...(back ? [back] : []),
       ...(images ? [images] : [])
     ),
   ]
 }
 
-function verdictCard(note: Note, info: CardInfo, verdict: string): Block[] {
+function verdictCard(
+  note: Note,
+  info: CardInfo,
+  verdict: string,
+  extraBlocks: Block[] = [],
+  extraActions: Block[] = []
+): Block[] {
   const blocks: Block[] = [
     requestLine(note),
     ...quotedSections(note.body),
+    ...extraBlocks,
     capLine(note, info),
     section(verdict),
   ]
   const images = viewImagesButton(note, info)
-  if (images) blocks.push(actions(images))
+  if (images) extraActions.push(images)
+  if (extraActions.length > 0) blocks.push(actions(...extraActions))
   return blocks
 }
 
@@ -117,7 +160,8 @@ export function rejectedCard(note: Note, info: CardInfo): Block[] {
     reason === M.rejectReasonOther && note.reject_detail
       ? `${fmt(M.cardRejected, { reason })}\n${escapeNames(note.reject_detail)}`
       : fmt(M.cardRejected, { reason })
-  return verdictCard(note, info, text)
+  const back = aiReturnButton(note)
+  return verdictCard(note, info, text, aiBlocks(note), back ? [back] : [])
 }
 
 export function withdrawnCard(note: Note, info: CardInfo): Block[] {

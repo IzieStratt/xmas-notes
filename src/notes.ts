@@ -42,6 +42,15 @@ export interface Note {
   // a database that predates migration 0016.
   reviewer_id?: string | null
   card_dirty?: number
+  // Group id for notes created by the bulk composer (migration 0018).
+  bulk_group?: number | null
+  // AI first-pass review fields (migration 0019). ai_decision is approved /
+  // flagged / rejected / returned / NULL (not reviewed).
+  ai_score?: number | null
+  ai_note?: string | null
+  ai_decision?: string | null
+  ai_model?: string | null
+  ai_reviewed_at?: string | null
 }
 
 // Caps count only pending, approved and sent.
@@ -61,11 +70,12 @@ export async function insertNote(
     kind?: string | null
     demo?: boolean
     bulk?: boolean
+    bulkGroup?: number | null
   }
 ): Promise<number> {
   const result = await db
     .prepare(
-      'INSERT INTO notes (sender_id, recipient_id, body, anonymous, status, created_at, kind, demo, bulk) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)'
+      'INSERT INTO notes (sender_id, recipient_id, body, anonymous, status, created_at, kind, demo, bulk, bulk_group) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)'
     )
     .bind(
       note.sender_id,
@@ -76,11 +86,67 @@ export async function insertNote(
       nowIso(),
       note.kind ?? null,
       note.demo ? 1 : 0,
-      note.bulk ? 1 : 0
+      note.bulk ? 1 : 0,
+      note.bulkGroup ?? null
     )
     .run()
   return result.meta.last_row_id as number
 }
+
+export interface NoteAiUpdate {
+  score: number
+  note: string
+  decision: string
+  model: string
+}
+
+export async function setNoteAi(db: D1Database, id: number, ai: NoteAiUpdate): Promise<void> {
+  await db
+    .prepare(
+      'UPDATE notes SET ai_score = ?2, ai_note = ?3, ai_decision = ?4, ai_model = ?5, ai_reviewed_at = ?6 WHERE id = ?1'
+    )
+    .bind(id, ai.score, ai.note, ai.decision, ai.model, nowIso())
+    .run()
+}
+
+// Bulk notes share one body, so one AI call scores the group; copy the result
+// onto every note row so each note stays individually inspectable.
+export async function setBulkGroupAi(
+  db: D1Database,
+  groupId: number,
+  ai: NoteAiUpdate
+): Promise<void> {
+  await db
+    .prepare(
+      'UPDATE notes SET ai_score = ?2, ai_note = ?3, ai_decision = ?4, ai_model = ?5, ai_reviewed_at = ?6 WHERE bulk_group = ?1'
+    )
+    .bind(groupId, ai.score, ai.note, ai.decision, ai.model, nowIso())
+    .run()
+}
+
+export async function listBulkGroupNotes(
+  db: D1Database,
+  groupId: number
+): Promise<Note[]> {
+  const rows = await db
+    .prepare('SELECT * FROM notes WHERE bulk_group = ?1 ORDER BY id ASC')
+    .bind(groupId)
+    .all<Note>()
+  return rows.results ?? []
+}
+
+// Put an AI auto-approved or auto-rejected note back into the human queue.
+// Only applies while the note has not been delivered or superseded.
+export async function returnNoteToManual(db: D1Database, id: number): Promise<boolean> {
+  const result = await db
+    .prepare(
+      "UPDATE notes SET status = 'pending', reject_reason = NULL, reject_detail = NULL, reviewed_by = NULL, reviewed_at = NULL, send_at = NULL, ai_decision = 'returned' WHERE id = ?1 AND status IN ('approved', 'rejected') AND ai_decision IN ('approved', 'rejected')"
+    )
+    .bind(id)
+    .run()
+  return changed(result)
+}
+
 
 // Records the requested reviewer. If migration 0016 never ran (the deploy
 // token cannot always migrate), the column is added here and the write retried.
@@ -336,7 +402,7 @@ export async function listPendingWithoutCard(
 ): Promise<Note[]> {
   const rows = await db
     .prepare(
-      "SELECT * FROM notes WHERE status = 'pending' AND review_ts IS NULL AND created_at <= ?1 ORDER BY id ASC LIMIT ?2"
+      "SELECT * FROM notes WHERE status = 'pending' AND review_ts IS NULL AND bulk_group IS NULL AND created_at <= ?1 ORDER BY id ASC LIMIT ?2"
     )
     .bind(olderThanIso, limit)
     .all<Note>()
@@ -627,7 +693,7 @@ export async function reviewerTallies(db: D1Database): Promise<ReviewerTally[]> 
          COUNT(*) AS total,
          MAX(reviewed_at) AS last_at
        FROM notes
-       WHERE reviewed_by IS NOT NULL AND reviewed_by != 'demo'
+       WHERE reviewed_by IS NOT NULL AND reviewed_by NOT IN ('demo', 'ai', 'bulk', 'system')
          AND NOT (status = 'rejected' AND reject_reason = 'banned')
        GROUP BY reviewed_by
        ORDER BY total DESC, last_at DESC`

@@ -5,6 +5,7 @@
 import {
   adminAuditModal,
   adminBansModal,
+  adminBulkModal,
   adminDemoModal,
   adminEraseModal,
   adminLimitsModal,
@@ -44,11 +45,16 @@ import {
 } from './flow-review'
 import { openWriteModal, submitWrite } from './flow-send'
 import {
-  bulkUploadModal,
+  bulkComposeModal,
+  bulkRejectModal,
   isBulkAllowed,
-  runBulkCancel,
-  runBulkSend,
-  submitBulkUpload,
+  runAiToManual,
+  runBulkAiToManual,
+  runBulkApprove,
+  submitBulkCompose,
+  submitBulkConfirm,
+  submitBulkRecipients,
+  submitBulkReject,
 } from './bulk'
 import { allSettings } from './settings'
 import { openImagesModal } from './flow-images'
@@ -122,8 +128,9 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
     const { person } = await ensurePerson(env.DB, actor)
     if (!isAdmin(env, person)) return
   }
-  // Bulk settings (BETA): everyone, admins included, must be on the list.
-  if (actionId.startsWith('bulk_')) {
+  // Bulk composer actions are private-access; bulk review actions are normal
+  // reviewer actions (guarded inside their handlers).
+  if (actionId === 'bulk_new') {
     if (!isBulkAllowed(await allSettings(env.DB), actor)) return
   }
 
@@ -148,10 +155,19 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
   if (actionId.startsWith('admin_demo_remove')) {
     return runDemoRemove(env, actor, action.value, payload.view?.id)
   }
-  if (actionId.startsWith('bulk_send')) {
-    const batchId = Number(actionId.split(':')[1] ?? action.value)
-    const viewId = payload.view?.type === 'modal' ? payload.view.id : undefined
-    return runBulkSend(env, actor, batchId, viewId)
+  if (actionId.startsWith('bulk_review_approve')) {
+    const groupId = Number(actionId.split(':')[1] ?? action.value)
+    return runBulkApprove(env, actor, groupId)
+  }
+  if (actionId.startsWith('bulk_review_reject')) {
+    const groupId = Number(actionId.split(':')[1] ?? action.value)
+    const { person } = await ensurePerson(env.DB, actor)
+    if (!(await canReview(env, person))) return
+    return openView(env, actor, bulkRejectModal(groupId), trigger)
+  }
+  if (actionId.startsWith('bulk_ai_to_manual')) {
+    const groupId = Number(actionId.split(':')[1] ?? action.value)
+    return runBulkAiToManual(env, actor, groupId)
   }
 
   switch (actionId) {
@@ -163,10 +179,12 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openView(env, actor, optOutWarnModal(), trigger)
     case 'opt_in':
       return runOptIn(env, actor)
-    case 'bulk_upload':
-      return openView(env, actor, bulkUploadModal(), trigger)
-    case 'bulk_cancel':
-      return runBulkCancel(env, actor, Number(action.value), payload.view?.id)
+    case 'bulk_new':
+      return openView(env, actor, await bulkComposeModal(env, actor), trigger)
+    case 'ai_to_manual':
+      return runAiToManual(env, actor, Number(action.value))
+    case 'admin_bulk':
+      return openView(env, actor, await adminBulkModal(env), trigger)
     case 'home_tab_bulk': {
       if (!isBulkAllowed(await allSettings(env.DB), actor)) return
       await setHomeTab(env.DB, actor, 'bulk')
@@ -279,8 +297,14 @@ async function dispatchView(
       return submitEraseAll(env, payload, ctx)
     case 'mailbox_clear_confirm':
       return submitMailboxClear(env, payload, ctx)
-    case 'bulk_upload':
-      return submitBulkUpload(env, payload)
+    case 'bulk_compose':
+      return submitBulkCompose(env, payload)
+    case 'bulk_recipients':
+      return submitBulkRecipients(env, payload)
+    case 'bulk_confirm':
+      return submitBulkConfirm(env, payload, ctx)
+    case 'bulk_reject_reason':
+      return submitBulkReject(env, payload, ctx)
     case 'admin_roles':
       return submitAdminRoles(env, payload, ctx)
     case 'admin_bans':

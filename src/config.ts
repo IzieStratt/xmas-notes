@@ -12,6 +12,9 @@ export interface Env {
   // Deployment tag, changed on every upload: the first cron run after a
   // deploy posts an "I'm up" line so the review channel shows restarts.
   BUILD_TAG: string
+  // Hack Club AI API key (https://ai.hackclub.com). Optional: AI review is
+  // skipped gracefully until this is set.
+  HACKCLUB_AI_API_KEY?: string
 }
 
 export function nowIso(): string {

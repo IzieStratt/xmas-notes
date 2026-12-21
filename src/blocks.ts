@@ -154,10 +154,12 @@ export function usersMultiSelect(opts: {
   action_id: string
   placeholder?: string
   initial_users?: string[]
+  max_selected_items?: number
 }): Block {
   const el: Block = { type: 'multi_users_select', action_id: opts.action_id }
   if (opts.placeholder) el.placeholder = { type: 'plain_text', text: opts.placeholder, emoji: true }
   if (opts.initial_users && opts.initial_users.length > 0) el.initial_users = opts.initial_users
+  if (opts.max_selected_items) el.max_selected_items = opts.max_selected_items
   return el
 }
 

@@ -21,6 +21,7 @@ import {
 } from './blocks'
 import { rejectedCard } from './cards'
 import { dropFeedNote } from './feed'
+import { bulkGroupStatusLabel, listRecentBulkGroups } from './bulk'
 import type { Env } from './config'
 import {
   demoState,
@@ -933,6 +934,44 @@ export async function adminAuditModal(env: Env): Promise<Record<string, unknown>
   return modal({
     callback_id: 'admin_audit',
     title: M.auditModalTitle,
+    close: M.close,
+    blocks,
+  })
+}
+
+// --- bulk notes overview (private access + recent groups) ---
+
+export async function adminBulkModal(env: Env): Promise<Record<string, unknown>> {
+  const s = await allSettings(env.DB)
+  const ids = parseAllowList(s.bulk_access)
+  const names = await Promise.all(ids.map((id) => userDisplayMrkdwn(env, id)))
+  const groups = await listRecentBulkGroups(env.DB, 15)
+  const blocks: Block[] = [
+    section(M.bulkAdminAccessTitle),
+    ids.length > 0 ? section(names.join(', ')) : section(M.bulkAdminAccessNone),
+    context(M.bulkAdminAccessHint),
+    divider(),
+    section(M.bulkAdminGroupsTitle),
+  ]
+  if (groups.length === 0) {
+    blocks.push(section(M.bulkAdminGroupsNone))
+  } else {
+    for (const g of groups) {
+      blocks.push(
+        section(
+          fmt(M.bulkAdminGroupRow, {
+            status: bulkGroupStatusLabel(g),
+            n: g.note_count,
+            sender: g.sender_id,
+            when: g.created_at.slice(0, 16).replace('T', ' '),
+          })
+        )
+      )
+    }
+  }
+  return modal({
+    callback_id: 'admin_bulk',
+    title: M.bulkAdminModalTitle,
     close: M.close,
     blocks,
   })

@@ -12,6 +12,7 @@ import { refreshDigest } from './digest'
 import { syncStatsCanvas } from './admin'
 import { editCard, repairCardBlocks } from './flow-review'
 import { cardInfoFor, postCardToReview, reviewsNotes } from './flow-send'
+import { repairBulkGroupCards } from './bulk'
 import { DELIVERY_DAY, FIRST_MIDNIGHT_MS, LAST_MIDNIGHT_MS, localMidnightUTC } from './time'
 import { M, fmt } from './messages'
 import {
@@ -76,6 +77,7 @@ export async function runCron(env: Env): Promise<void> {
     ['up', announceUp, real],
     ['repair', repairMissingCards, real],
     ['cards', repairDirtyCards, real],
+    ['bulkcards', async (env) => repairBulkGroupCards(env), real],
     ['release', releaseStuckRequests, real],
     ['hold', holdClosedReviews, now],
     ['tz', warmTimezones, real],

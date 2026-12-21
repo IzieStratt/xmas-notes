@@ -16,7 +16,7 @@ import { publishHome } from './slack'
 import { permalink } from './digest'
 import { fmtUtc, withdrawDeadline } from './time'
 import { userDisplayMrkdwn, userTz } from './users'
-import { bulkTemplateUrl, isBulkAllowed } from './bulk'
+import { bulkGroupStatusLabel, isBulkAllowed, listSenderBulkGroups } from './bulk'
 import { imageUrlsForNotes } from './images'
 import type { Env } from './config'
 
@@ -113,16 +113,37 @@ function tabBar(current: HomePage, showAdmin: boolean, showBulk: boolean): Block
   return actions(...tabs)
 }
 
-// Bulk settings (BETA): only people on the bulk access list, admins included.
-async function bulkPage(env: Env): Promise<Block[]> {
-  const s = await allSettings(env.DB)
-  return [
+// Bulk notes: Private Access Only. Only people on the bulk access list
+// (admins included) ever see the tab.
+async function bulkPage(env: Env, userId: string): Promise<Block[]> {
+  const groups = await listSenderBulkGroups(env.DB, userId, 5)
+  const blocks: Block[] = [
     section(M.bulkIntro),
+    context(M.bulkPrivateNote),
     actions(
-      button({ action_id: 'bulk_download', text: M.bulkDownload, url: bulkTemplateUrl(env, s) }),
-      button({ action_id: 'bulk_upload', text: M.bulkUpload, style: 'primary' })
+      button({ action_id: 'bulk_new', text: M.bulkWriteButton, style: 'primary' })
     ),
+    divider(),
+    header(M.bulkRecentTitle),
   ]
+  if (groups.length === 0) {
+    blocks.push(section(M.bulkRecentNone))
+  } else {
+    for (const g of groups) {
+      const when = g.created_at.slice(0, 16).replace('T', ' ')
+      blocks.push(
+        section(
+          fmt(M.bulkRecentRow, {
+            status: bulkGroupStatusLabel(g),
+            n: g.note_count,
+            when,
+            body: previewText(g.body, 120),
+          })
+        )
+      )
+    }
+  }
+  return blocks
 }
 
 // The admin page: one glance grid (event, queue, people, demo), the actions
@@ -174,6 +195,7 @@ async function adminPage(env: Env): Promise<Block[]> {
       button({ action_id: 'admin_numbers', text: M.adminNumbers }),
       button({ action_id: 'reviewer_leaderboard', text: M.leaderboardButton }),
       button({ action_id: 'admin_sender_leaderboard', text: M.senderLeaderboardButton }),
+      button({ action_id: 'admin_bulk', text: M.bulkAdminButton }),
       button({ action_id: 'admin_stats_canvas', text: M.statsCanvasButton })
     ),
     actions(
@@ -235,7 +257,7 @@ export async function homeBlocks(
     return blocks
   }
   if (current === 'bulk') {
-    blocks.push(...(await bulkPage(env)))
+    blocks.push(...(await bulkPage(env, userId)))
     return blocks
   }
 

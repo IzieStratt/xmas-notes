@@ -1,50 +1,323 @@
-import { describe, expect, test } from 'bun:test'
-import { BULK_TEMPLATE_CSV, parseBulkSheet } from '../src/bulk'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  bulkComposeModal,
+  bulkGroupStatusLabel,
+  checkBulkRecipients,
+  getBulkGroup,
+  isBulkAllowed,
+  listBulkGroupNotes,
+  listSenderBulkGroups,
+  repairBulkGroupCards,
+  runBulkAiToManual,
+  runBulkApprove,
+  runBulkRejectDirect,
+  submitBulkCompose,
+  submitBulkConfirm,
+  submitBulkRecipients,
+} from '../src/bulk'
+import { getNote } from '../src/notes'
+import { clearReviewerCache } from '../src/roles'
+import { clearSettingsCache } from '../src/settings'
 
-describe('parseBulkSheet', () => {
-  test('parses the template, skipping comments and the header', () => {
-    const rows = parseBulkSheet(BULK_TEMPLATE_CSV)
-    expect(rows.length).toBe(2)
-    expect(rows[0]).toEqual({
-      line: rows[0]!.line,
-      recipient: 'U01234567',
-      body: 'merry christmas! hope you have a lovely day',
-      anonRaw: 'no',
+const SENDER = 'USENDER001'
+const RECIPIENT = 'URECIP001'
+const RECIPIENT2 = 'URECIP002'
+const REVIEWER = 'UREVIEW001'
+const OWNER = 'UOWNER0001'
+
+function d1Shim(sqlite: Database): any {
+  const make = (sql: string, params: unknown[] = []): any => ({
+    bind(...p: unknown[]) {
+      return make(sql, p)
+    },
+    async all() {
+      return { results: sqlite.query(sql).all(...(params as any[])) }
+    },
+    async first() {
+      return sqlite.query(sql).get(...(params as any[])) ?? null
+    },
+    async run() {
+      const r = sqlite.query(sql).run(...(params as any[])) as any
+      return { meta: { changes: r?.changes ?? 0, last_row_id: Number(r?.lastInsertRowid ?? 0) } }
+    },
+  })
+  return {
+    prepare: (sql: string) => make(sql),
+    async batch(stmts: any[]) {
+      const out = []
+      for (const s of stmts) out.push(await s.run())
+      return out
+    },
+  }
+}
+
+let realFetch: typeof fetch
+beforeEach(() => {
+  realFetch = globalThis.fetch
+  clearSettingsCache()
+  clearReviewerCache()
+})
+afterEach(() => {
+  globalThis.fetch = realFetch
+  clearSettingsCache()
+  clearReviewerCache()
+})
+
+function setup() {
+  const sqlite = new Database(':memory:')
+  const dir = path.join(import.meta.dir, '..', 'migrations')
+  for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+    sqlite.exec(fs.readFileSync(path.join(dir, file), 'utf8'))
+  }
+  sqlite.prepare("INSERT INTO settings (key, value) VALUES ('bulk_access', ?)").run(`${SENDER} ${REVIEWER}`)
+  sqlite.prepare("INSERT INTO people (user_id, first_seen, opted_out) VALUES (?, '2026-12-01T00:00:00Z', 1)").run('UOPTED0001')
+  const calls: { method: string; body: any }[] = []
+  let ts = 100
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input)
+    const method = url.split('/api/')[1]?.split('?')[0] ?? url
+    const body = init?.body ? JSON.parse(String(init.body)) : {}
+    calls.push({ method, body })
+    let data: any = { ok: true }
+    if (method === 'conversations.members') {
+      data = { ok: true, members: [REVIEWER], response_metadata: { next_cursor: '' } }
+    } else if (method === 'users.info') {
+      data = { ok: true, user: { id: body.user, name: body.user, profile: {}, tz: 'UTC' } }
+    } else if (method === 'conversations.open') {
+      data = { ok: true, channel: { id: `D-${(body.users ?? [body.user])[0]}` } }
+    } else if (method === 'chat.postMessage' || method === 'chat.update') {
+      ts += 1
+      data = { ok: true, ts: String(ts) }
+    }
+    return new Response(JSON.stringify(data), { status: 200 })
+  }) as any
+  const env = {
+    DB: d1Shim(sqlite),
+    OWNER_ID: OWNER,
+    SLACK_BOT_TOKEN: 'x',
+    REVIEW_CHANNEL_ID: 'C_REV',
+    HELP_CHANNEL_ID: 'C_HELP',
+    DEMO_CHANNEL_ID: 'C_DEMO',
+    HACKCLUB_AI_API_KEY: '',
+  } as any
+  return { sqlite, env, calls }
+}
+
+function ctxStub() {
+  const pending: Promise<unknown>[] = []
+  return {
+    ctx: {
+      waitUntil(p: Promise<unknown>) {
+        pending.push(p)
+      },
+    } as any,
+    async flush() {
+      while (pending.length) await pending.shift()
+    },
+  }
+}
+
+const viewPayload = (userId: string, metadata: string, values: Record<string, any>) => ({
+  user: { id: userId },
+  view: { private_metadata: metadata, state: { values } },
+})
+
+async function compose(env: any, body = 'merry christmas to all of you') {
+  const res: any = await submitBulkCompose(env, {
+    user: { id: SENDER },
+    view: {
+      state: {
+        values: {
+          block_bulk_body: { body: { value: body } },
+        },
+      },
+    },
+  })
+  expect(res.response_action).toBe('update')
+  return Number(res.view.private_metadata)
+}
+
+describe('bulk private access', () => {
+  test('only people on the access list can use bulk', () => {
+    expect(isBulkAllowed({ bulk_access: 'U1 U2' }, 'U2')).toBe(true)
+    expect(isBulkAllowed({ bulk_access: 'U1 U2' }, 'U3')).toBe(false)
+    expect(isBulkAllowed({ bulk_access: '' }, 'U1')).toBe(false)
+  })
+
+  test('non-members do not get the compose modal submitted', async () => {
+    const { env } = setup()
+    expect(await submitBulkCompose(env, viewPayload('UOTHER001', '', {
+      block_bulk_body: { body: { value: 'hi' } },
+    }))).toEqual({})
+  })
+
+  test('the compose modal includes the private note', async () => {
+    const { env } = setup()
+    const view: any = await bulkComposeModal(env, SENDER)
+    const text = JSON.stringify(view)
+    expect(text).toContain('Only people added in Admin')
+  })
+})
+
+describe('bulk recipient checks', () => {
+  test('skips self, invalid ids and opted-out people', async () => {
+    const { env } = setup()
+    const checks = await checkBulkRecipients(env, SENDER, [SENDER, 'bad', 'UOPTED0001', RECIPIENT, RECIPIENT])
+    expect(checks).toEqual([
+      { recipient: SENDER, ok: false, reason: expect.any(String) },
+      { recipient: 'bad', ok: false, reason: expect.any(String) },
+      { recipient: 'UOPTED0001', ok: false, reason: expect.any(String) },
+      { recipient: RECIPIENT, ok: true, reason: undefined },
+    ])
+  })
+})
+
+describe('bulk compose -> pick -> check -> send', () => {
+  test('creates individual notes and one grouped review card', async () => {
+    const { env, calls } = setup()
+    const { ctx, flush } = ctxStub()
+    const groupId = await compose(env)
+
+    const step2: any = await submitBulkRecipients(
+      env,
+      viewPayload(SENDER, String(groupId), {
+        block_bulk_recipients: { recipients: { selected_users: [RECIPIENT, RECIPIENT2] } },
+      })
+    )
+    expect(step2.response_action).toBe('update')
+    expect(step2.view.callback_id).toBe('bulk_confirm')
+    expect(JSON.stringify(step2.view.blocks)).toContain('<@URECIP001>')
+    expect(JSON.stringify(step2.view.blocks)).toContain('<@URECIP002>')
+
+    await submitBulkConfirm(env, viewPayload(SENDER, String(groupId), {}), ctx)
+    await flush()
+
+    const notes = await listBulkGroupNotes(env.DB, groupId)
+    expect(notes).toHaveLength(2)
+    expect(notes.map((n) => n.recipient_id)).toEqual([RECIPIENT, RECIPIENT2])
+    expect(notes.every((n) => n.body === 'merry christmas to all of you' && n.bulk === 1)).toBe(true)
+    expect(notes.every((n) => n.status === 'pending')).toBe(true)
+
+    const group = await getBulkGroup(env.DB, groupId)
+    expect(group?.status).toBe('pending_review')
+    expect(group?.review_ts).toBeTruthy()
+    expect(bulkGroupStatusLabel(group!)).toBe('Waiting for review')
+
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const card = posts.find((b) => b.channel === 'C_REV' && Array.isArray(b.blocks))
+    expect(card).toBeTruthy()
+    expect(JSON.stringify(card.blocks)).toContain('bulk_review_approve:')
+    expect(JSON.stringify(card.blocks)).toContain('Approve all 2')
+    expect(JSON.stringify(card.blocks)).toContain('merry christmas to all of you')
+    expect(posts.filter((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('bulk_review_approve:'))).toHaveLength(1)
+
+    const recent = await listSenderBulkGroups(env.DB, SENDER)
+    expect(recent[0]?.note_count).toBe(2)
+  })
+
+  test('anonymous flag carries to every note', async () => {
+    const { env } = setup()
+    const res: any = await submitBulkCompose(env, {
+      user: { id: SENDER },
+      view: {
+        state: {
+          values: {
+            block_bulk_body: { body: { value: 'secret santa' } },
+            block_bulk_anon: { anon: { selected_options: [{ value: '1' }] } },
+          },
+        },
+      },
     })
-    expect(rows[1]!.anonRaw).toBe('yes')
+    const groupId = Number(res.view.private_metadata)
+    const { ctx, flush } = ctxStub()
+    await submitBulkRecipients(
+      env,
+      viewPayload(SENDER, String(groupId), {
+        block_bulk_recipients: { recipients: { selected_users: [RECIPIENT] } },
+      })
+    )
+    await submitBulkConfirm(env, viewPayload(SENDER, String(groupId), {}), ctx)
+    await flush()
+    const notes = await listBulkGroupNotes(env.DB, groupId)
+    expect(notes[0]?.anonymous).toBe(1)
+  })
+})
+
+describe('bulk grouped review', () => {
+  async function sentGroup() {
+    const s = setup()
+    const groupId = await compose(s.env)
+    const { ctx, flush } = ctxStub()
+    await submitBulkRecipients(
+      s.env,
+      viewPayload(SENDER, String(groupId), {
+        block_bulk_recipients: { recipients: { selected_users: [RECIPIENT, RECIPIENT2] } },
+      })
+    )
+    await submitBulkConfirm(s.env, viewPayload(SENDER, String(groupId), {}), ctx)
+    await flush()
+    s.calls.length = 0
+    return { ...s, groupId }
+  }
+
+  test('one click approves every note in the group, but the sender cannot do it', async () => {
+    const { env, calls, groupId } = await sentGroup()
+    await runBulkApprove(env, SENDER, groupId)
+    expect((await getBulkGroup(env.DB, groupId))?.status).toBe('pending_review')
+
+    await runBulkApprove(env, REVIEWER, groupId)
+    const group = await getBulkGroup(env.DB, groupId)
+    expect(group?.status).toBe('approved')
+    expect(group?.approved_by).toBe(REVIEWER)
+    const notes = await listBulkGroupNotes(env.DB, groupId)
+    expect(notes.every((n) => n.status === 'approved' && n.reviewed_by === REVIEWER)).toBe(true)
+    const update = calls.find((c) => c.method === 'chat.update')
+    expect(JSON.stringify(update?.body)).toContain('Approved all 2')
   })
 
-  test('tab-separated rows from Excel work', () => {
-    const text = 'U01234567\tmerry christmas\tno\tJacob\nU89ABCDEF\thello\tyes\tJamie'
-    const rows = parseBulkSheet(text)
-    expect(rows.length).toBe(2)
-    expect(rows[0]!.recipient).toBe('U01234567')
-    expect(rows[0]!.body).toBe('merry christmas')
-    expect(rows[1]!.anonRaw).toBe('yes')
+  test('one click rejects every pending note in the group', async () => {
+    const { env, groupId } = await sentGroup()
+    await runBulkRejectDirect(env, REVIEWER, groupId, 'spam')
+    const group = await getBulkGroup(env.DB, groupId)
+    expect(group?.status).toBe('rejected')
+    const notes = await listBulkGroupNotes(env.DB, groupId)
+    expect(notes.every((n) => n.status === 'rejected' && n.reject_reason === 'spam')).toBe(true)
   })
 
-  test('extra columns to the right are ignored', () => {
-    const text = 'U01234567,hello,no,Jacob,extra,more'
-    const rows = parseBulkSheet(text)
-    expect(rows[0]!.recipient).toBe('U01234567')
-    expect(rows[0]!.anonRaw).toBe('no')
+  test('AI auto-approved groups can be returned to manual review together', async () => {
+    const { env, groupId } = await sentGroup()
+    const notes = await listBulkGroupNotes(env.DB, groupId)
+    for (const n of notes) {
+      await env.DB
+        .prepare(
+          "UPDATE notes SET status = 'approved', reviewed_by = 'ai', reviewed_at = '2026-12-21T00:00:00Z', ai_score = 2, ai_note = 'kind', ai_decision = 'approved', ai_model = 'test' WHERE id = ?1"
+        )
+        .bind(n.id)
+        .run()
+    }
+    await env.DB
+      .prepare("UPDATE bulk_groups SET status = 'approved', approved_by = 'ai', approved_at = '2026-12-21T00:00:00Z' WHERE id = ?1")
+      .bind(groupId)
+      .run()
+    await runBulkAiToManual(env, REVIEWER, groupId)
+    const group = await getBulkGroup(env.DB, groupId)
+    expect(group?.status).toBe('pending_review')
+    const after = await listBulkGroupNotes(env.DB, groupId)
+    expect(after.every((n) => n.status === 'pending' && n.ai_decision === 'returned')).toBe(true)
   })
 
-  test('quoted messages keep commas and newlines', () => {
-    const text = 'U01234567,"hello, friend\nline two",no'
-    const rows = parseBulkSheet(text)
-    expect(rows.length).toBe(1)
-    expect(rows[0]!.body).toBe('hello, friend\nline two')
-  })
-
-  test('blank lines and comment lines are skipped', () => {
-    const text = '# a comment\n\nU01234567,hi,no\n# another\n'
-    const rows = parseBulkSheet(text)
-    expect(rows.length).toBe(1)
-  })
-
-  test('everything empty gives no rows', () => {
-    expect(parseBulkSheet('')).toEqual([])
-    expect(parseBulkSheet('# just a comment')).toEqual([])
+  test('a failed card post is repaired by the cron helper', async () => {
+    const { env, sqlite, groupId } = await sentGroup()
+    sqlite.prepare("UPDATE bulk_groups SET review_ts = NULL WHERE id = ?").run(groupId)
+    sqlite
+      .prepare("UPDATE bulk_groups SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?")
+      .run(groupId)
+    await repairBulkGroupCards(env)
+    const group = await getBulkGroup(env.DB, groupId)
+    expect(group?.review_ts).toBeTruthy()
+    expect(group?.review_ts?.startsWith('posting:')).toBe(false)
   })
 })
