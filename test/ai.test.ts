@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { decisionForScore, parseAiResponse, reviewBody } from '../src/ai'
 import { postToReview } from '../src/flow-send'
+import { runSenderRequestReview } from '../src/flow-review'
 import { insertNote, getNote } from '../src/notes'
 import { clearReviewerCache } from '../src/roles'
 import { clearSettingsCache } from '../src/settings'
@@ -170,7 +171,13 @@ describe('AI first pass on a single note', () => {
     expect(reviewCard).toBeTruthy()
     expect(JSON.stringify(reviewCard.blocks)).toContain('auto-rejected')
     expect(JSON.stringify(reviewCard.blocks)).not.toContain('ai_to_manual')
-    const senderDm = posts.find((b) => b.channel === 'D-USENDER001' && JSON.stringify(b.blocks ?? []).includes('sender_request_review'))
+    const senderDm = posts.find((b) => b.channel === 'D-USENDER001' && JSON.stringify(b.blocks ?? []).slice(0, 20000).includes('sender_request_review'))
     expect(senderDm).toBeTruthy()
+    // The sender can appeal an AI rejection back into the human queue.
+    await runSenderRequestReview(env, SENDER, id)
+    const appealed = await getNote(env.DB, id)
+    expect(appealed?.status).toBe('pending')
+    expect(appealed?.ai_decision).toBe('returned')
+    expect(appealed?.reviewed_by).toBeNull()
   })
 })
