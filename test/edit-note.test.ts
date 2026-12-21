@@ -288,7 +288,7 @@ describe('what is accepted', () => {
 })
 
 describe('editing a note that is waiting', () => {
-  test('the text changes, the old card loses its buttons and a new card carries the new text', async () => {
+  test('the text changes, the old card is deleted and a new card carries the new text', async () => {
     const { env, sqlite, calls } = setup()
     const id = await sentIn(env, sqlite)
     const oldTs = row(sqlite, id).review_ts
@@ -300,11 +300,11 @@ describe('editing a note that is waiting', () => {
     expect(note.body).toBe('happy christmas!')
     expect(note.status).toBe('pending')
 
-    const retired = after.filter((c) => c.method === 'chat.update' && c.body.ts === oldTs)
+    const retired = after.filter((c) => c.method === 'chat.delete' && c.body.ts === oldTs)
     expect(retired).toHaveLength(1)
     expect(retired[0]!.body.channel).toBe('C_REV')
-    expect(JSON.stringify(retired[0]!.body.blocks)).not.toContain('review_approve')
-    expect(JSON.stringify(retired[0]!.body.blocks)).toContain(M.cardEdited)
+    // Deleted, not rewritten: the old text does not stay in the channel.
+    expect(after.some((c) => c.method === 'chat.update' && c.body.ts === oldTs)).toBe(false)
 
     const fresh = cards(after)
     expect(fresh).toHaveLength(1)
@@ -346,8 +346,7 @@ describe('editing a note that is waiting', () => {
     expect(after.some((c) => c.method === 'chat.delete' && c.body.ts === was.review_ts)).toBe(true)
     expect(JSON.stringify(after.filter((c) => c.body?.channel === 'C_REV'))).not.toContain('christmas!')
     for (const copy of oldCopies) {
-      const update = after.find((c) => c.method === 'chat.update' && c.body.ts === copy.ts)
-      expect(JSON.stringify(update?.body.blocks)).not.toContain('review_approve')
+      expect(after.some((c) => c.method === 'chat.delete' && c.body.ts === copy.ts)).toBe(true)
     }
     const copies = sqlite.query('SELECT * FROM review_dms WHERE note_id = ?').all(id) as any[]
     expect(copies.length).toBe(oldCopies.length)
@@ -384,8 +383,7 @@ describe('editing a note that was already approved', () => {
 
     // The approved card (with its Retract button) is retired, and a card with
     // approve and reject buttons is back in the queue.
-    const retired = after.find((c) => c.method === 'chat.update' && c.body.ts === approved.review_ts)
-    expect(JSON.stringify(retired?.body.blocks)).not.toContain('review_retract')
+    expect(after.some((c) => c.method === 'chat.delete' && c.body.ts === approved.review_ts)).toBe(true)
     const fresh = cards(after)
     expect(fresh).toHaveLength(1)
     expect(JSON.stringify(fresh[0]!.body.blocks)).toContain('something nobody has read yet')
