@@ -16,6 +16,9 @@ jobs:
         run: |
           node - <<'NODE'
           const account = process.env.CLOUDFLARE_ACCOUNT_ID || '7da21d6e04ce9762665be4a5049b4701'
+          console.log('token present', !!process.env.CLOUDFLARE_API_TOKEN, 'len', (process.env.CLOUDFLARE_API_TOKEN || '').length, 'account', account)
+          const v = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', { headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` } })
+          console.log('verify', v.status, (await v.text()).slice(0, 200))
           const db = '0ff0cb68-440a-465e-beaa-306d62f45944'
           const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/d1/database/${db}/export`, {
             method: 'POST',
