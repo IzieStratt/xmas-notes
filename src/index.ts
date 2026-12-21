@@ -5,7 +5,7 @@
 import { parseSlackBody } from './body'
 import { handleSlashCommand } from './slash-command'
 import type { Env } from './config'
-import { runCron } from './cron'
+import { cronStalled, runCron } from './cron'
 import { handleEvent } from './events'
 import { handleInteractivity } from './interactivity'
 import { getImageUrl } from './images'
@@ -51,17 +51,20 @@ export default {
     // check as `/`, in JSON.
 
     if (request.method === 'GET' && url.pathname === '/status.json') {
-      let ok = true
+      // 'up' means the database answers and the cron is still ticking: a bot
+      // whose scheduler has stopped looks fine in Slack and delivers nothing.
+      let message = 'up'
       try {
-        await env.DB.prepare('SELECT 1').first()
+        if (await cronStalled(env.DB)) message = 'cron stalled'
       } catch {
-        ok = false
+        message = 'db down'
       }
+      const ok = message === 'up'
       return new Response(
         JSON.stringify({
           schemaVersion: 1,
           label: 'bot',
-          message: ok ? 'up' : 'db down',
+          message,
           color: ok ? 'brightgreen' : 'red',
         }),
         {

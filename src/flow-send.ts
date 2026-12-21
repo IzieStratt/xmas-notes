@@ -576,6 +576,19 @@ export async function postToReview(env: Env, noteId: number): Promise<void> {
   // AI first pass. Any failure returns null and the note just takes the
   // normal human review path below.
   const verdict = await reviewBody(env, initial.body)
+  if (verdict?.decision === 'approved') {
+    // The model only ever reads the text. A note with pictures has to be
+    // seen by a human, so it is never auto-approved; if the image lookup
+    // itself fails, assume there are some.
+    const hasImages = await imageUrlsForNote(env, initial.id).then(
+      (urls) => urls.length > 0,
+      () => true
+    )
+    if (hasImages) {
+      verdict.decision = 'flagged'
+      verdict.note = M.aiImagesNeedHuman
+    }
+  }
   if (verdict) {
     await setNoteAi(env.DB, initial.id, {
       score: verdict.score,
@@ -642,15 +655,14 @@ async function finishAiApproved(env: Env, noteId: number): Promise<void> {
   await republishHome(env, fresh.sender_id)
 }
 
-// AI said 9-10: reject immediately, remove any images, tell the sender, and
-// put the rejected AI card in review so a human can return it to manual.
+// AI said 9-10: reject immediately, tell the sender, and put the rejected AI
+// card in review so a human can return it to manual. The images stay: the
+// sender can appeal, and a note approved on appeal must still have them.
+// pruneImages clears them with every other rejected note's once they age out.
 async function finishAiRejected(env: Env, noteId: number, shortReason: string): Promise<void> {
   const reason = `Hack Club AI: ${shortReason}`.slice(0, 240)
   if (!(await rejectNote(env.DB, noteId, { by: 'ai', reason, detail: null, pendingOnly: true }))) return
   await clearRequestedReviewer(env.DB, noteId).catch(() => {})
-  await deleteImagesForNotes(env, [noteId]).catch((err) =>
-    console.error('ai rejected image cleanup failed', String(err))
-  )
   const fresh = await getNote(env.DB, noteId)
   if (!fresh) return
   const senderPerson = await getPerson(env.DB, fresh.sender_id)

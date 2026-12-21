@@ -98,6 +98,32 @@ export async function runCron(env: Env): Promise<void> {
       console.error(`cron ${name} failed`, String(err))
     }
   }
+  // The heartbeat /status.json reads: if these ticks stop, nothing is
+  // delivered, and the health check has to be able to say so.
+  await env.DB
+    .prepare(
+      `INSERT INTO settings (key, value) VALUES ('${CRON_HEARTBEAT_KEY}', ?1)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    )
+    .bind(new Date().toISOString())
+    .run()
+    .catch((err) => console.error('cron heartbeat failed', String(err)))
+}
+
+export const CRON_HEARTBEAT_KEY = 'cron_last_run'
+// Ticks are a minute apart; a few missed in a row is a real stall, not a
+// slow start or one overlapping run.
+export const CRON_STALE_MS = 5 * 60_000
+
+// 'stalled' only once a heartbeat exists and has gone quiet, so a fresh
+// database (or the legacy Worker, which never writes one) still reads as up.
+export async function cronStalled(db: D1Database, now = Date.now()): Promise<boolean> {
+  const last = await db
+    .prepare('SELECT value FROM settings WHERE key = ?1')
+    .bind(CRON_HEARTBEAT_KEY)
+    .first<{ value: string }>()
+  const at = Date.parse(last?.value ?? '')
+  return !Number.isNaN(at) && now - at > CRON_STALE_MS
 }
 
 // --- one line in the review channel per deploy ---

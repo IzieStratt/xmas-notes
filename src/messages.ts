@@ -84,6 +84,7 @@ const DRAFTS = {
   aiAutoRejectedCard: ':robot_face: *Hack Club AI review* — badness {score}/10 · auto-rejected\n_{note}_\nThis note was rejected by Hack Club AI, not a human.',
   aiReturnedCard: ':robot_face: *Hack Club AI review* — badness {score}/10\nHack Club AI made the first decision; it is back with a human reviewer.',
   aiReturnedSender: 'Hack Club AI\'s first-pass decision was returned to manual review. A human will take another look at your note to {recipient}.',
+  aiImagesNeedHuman: 'The text looks fine, but Hack Club AI cannot see the attached pictures. Please check them.',
   aiReturnButton: 'Return to manual review',
   senderReviewRequested: 'Okay — your note to {recipient} is back with a human reviewer.',
   bulkSenderReviewRequested: 'Okay — your bulk note is back with a human reviewer.',

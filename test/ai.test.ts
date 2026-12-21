@@ -180,4 +180,38 @@ describe('AI first pass on a single note', () => {
     expect(appealed?.ai_decision).toBe('returned')
     expect(appealed?.reviewed_by).toBeNull()
   })
+
+  const addImage = (sqlite: Database, noteId: number) =>
+    sqlite.run(
+      "INSERT INTO note_images (id, note_id, mime, size, created_at, url) VALUES ('img-1', ?, 'image/png', 10, '2026-12-21T00:00:00.000Z', 'https://cdn.example/img-1.png')",
+      [noteId]
+    )
+
+  test('a note with pictures is never auto-approved: the AI cannot see them', async () => {
+    const { env, sqlite, calls } = setup('{"badness": 1, "reason": "lovely festive note"}')
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'merry christmas!', anonymous: false })
+    addImage(sqlite, id)
+    await postToReview(env, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('pending')
+    expect(note?.reviewed_by).toBeNull()
+    expect(note?.ai_decision).toBe('flagged')
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const reviewCard = posts.find((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('review_approve'))
+    expect(JSON.stringify(reviewCard.blocks)).toContain('cannot see the attached pictures')
+    // Nothing public until a human has approved it.
+    expect(posts.some((b) => b.channel === 'C_HELP')).toBe(false)
+  })
+
+  test('an AI rejection keeps the pictures, so an appeal still has them', async () => {
+    const { env, sqlite } = setup('{"badness": 10, "reason": "explicit threat of violence"}')
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'bad', anonymous: false })
+    addImage(sqlite, id)
+    await postToReview(env, id)
+    expect((await getNote(env.DB, id))?.status).toBe('rejected')
+    await runSenderRequestReview(env, SENDER, id)
+    expect((await getNote(env.DB, id))?.status).toBe('pending')
+    const left = sqlite.query('SELECT COUNT(*) AS n FROM note_images WHERE note_id = ?').get(id) as { n: number }
+    expect(left.n).toBe(1)
+  })
 })

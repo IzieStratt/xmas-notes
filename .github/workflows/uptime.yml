@@ -24,6 +24,10 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           cat /tmp/body || true
           test "$code" = "200"
+          # status.json answers 200 even when it has bad news (it is a badge
+          # endpoint), so the verdict is in the body: only "up" passes. A
+          # database outage or a stopped cron both fail here.
+          grep -q '"message":"up"' /tmp/body
           grep -q '"message":"up"' /tmp/body
 
       - name: Raise it in an issue
