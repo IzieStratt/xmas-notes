@@ -1168,7 +1168,7 @@ export async function statsMarkdown(env: Env): Promise<string> {
   const [counts, optedOut, admins, s, tallies] = await Promise.all([
     statusCounts(env.DB),
     countOptedOut(env.DB),
-    env.DB.prepare('SELECT COUNT(*) AS n FROM people WHERE is_admin = 1').first<{ n: number }>(),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM people WHERE is_admin = 1 OR user_id = ?1').bind(env.OWNER_ID).first<{ n: number }>(),
     allSettings(env.DB),
     reviewerTallies(env.DB),
   ])

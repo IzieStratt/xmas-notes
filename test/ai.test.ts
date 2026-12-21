@@ -164,7 +164,7 @@ describe('AI first pass on a single note', () => {
     const note = await getNote(env.DB, id)
     expect(note?.status).toBe('rejected')
     expect(note?.reviewed_by).toBe('ai')
-    expect(note?.reject_reason).toBe('AI: explicit threat of violence')
+    expect(note?.reject_reason).toBe('Hack Club AI: explicit threat of violence')
     expect(note?.ai_decision).toBe('rejected')
     const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
     const reviewCard = posts.find((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('Hack Club AI review'))

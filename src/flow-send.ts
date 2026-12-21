@@ -645,7 +645,7 @@ async function finishAiApproved(env: Env, noteId: number): Promise<void> {
 // AI said 9-10: reject immediately, remove any images, tell the sender, and
 // put the rejected AI card in review so a human can return it to manual.
 async function finishAiRejected(env: Env, noteId: number, shortReason: string): Promise<void> {
-  const reason = `AI: ${shortReason}`.slice(0, 240)
+  const reason = `Hack Club AI: ${shortReason}`.slice(0, 240)
   if (!(await rejectNote(env.DB, noteId, { by: 'ai', reason, detail: null, pendingOnly: true }))) return
   await clearRequestedReviewer(env.DB, noteId).catch(() => {})
   await deleteImagesForNotes(env, [noteId]).catch((err) =>

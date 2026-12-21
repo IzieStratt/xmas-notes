@@ -49,6 +49,10 @@ import { userDisplayMrkdwn } from './users'
 export { listBulkGroupNotes }
 
 export const MAX_BULK_RECIPIENTS = 200
+
+export function isAiRejectReason(reason: string | null | undefined): boolean {
+  return Boolean(reason && (reason.startsWith('AI:') || reason.startsWith('Hack Club AI:')))
+}
 const USER_ID = /^[UW][A-Z0-9]{8,}$/
 
 export type BulkGroupStatus =
@@ -477,7 +481,7 @@ export async function runBulkSubmit(env: Env, groupId: number): Promise<void> {
       }
     } else if (verdict.decision === 'rejected') {
       status = 'rejected'
-      rejectReason = `AI: ${verdict.note}`
+      rejectReason = `Hack Club AI: ${verdict.note}`
       for (const id of noteIds) {
         await rejectNote(env.DB, id, {
           by: 'ai',
@@ -501,7 +505,7 @@ export async function runBulkSubmit(env: Env, groupId: number): Promise<void> {
     await notifyBulkSender(env, group.sender_id, fmt(M.bulkCardApprovedDm, { n: noteIds.length }))
   } else if (status === 'rejected') {
     const text = fmt(M.bulkCardRejectedDm, { n: noteIds.length, reason: rejectReason ?? '' })
-    const blocks = (rejectReason ?? '').startsWith('AI:')
+    const blocks = isAiRejectReason(rejectReason)
       ? [
           section(text),
           actions(
@@ -578,7 +582,7 @@ export async function buildBulkGroupCard(
       blocks.push(section(fmt(M.bulkCardApproved, { n, reviewer })))
     }
   } else if (group.status === 'rejected') {
-    const ai = (group.reject_reason ?? '').startsWith('AI:')
+    const ai = isAiRejectReason(group.reject_reason)
     if (ai && aiNote?.ai_score != null) {
       blocks.push(
         section(
@@ -856,7 +860,7 @@ export async function runBulkSenderRequestReview(
   const group = await getBulkGroup(env.DB, groupId)
   if (!group || group.sender_id !== actorId) return
   if (group.status !== 'rejected') return
-  if (!(group.reject_reason ?? '').startsWith('AI:')) return
+  if (!isAiRejectReason(group.reject_reason)) return
   const notes = await listBulkGroupNotes(env.DB, groupId)
   let moved = 0
   for (const note of notes) {
