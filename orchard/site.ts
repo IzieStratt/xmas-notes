@@ -859,7 +859,8 @@ function renderHomePage(loggedIn: boolean): string {
   const footer = `
       ${loggedIn ? `<a href="/admin">open dashboard</a>` : `<a href="/login">admin login</a>`}
       <a href="/status.json">status</a>
-      <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>`
+      <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>
+      <a href="https://hackclub.slack.com/team/U09A2B4JQ0G">hosted by @wkc</a>`
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -984,6 +985,7 @@ function renderAdminPage(): string {
     <div class="sidebar-foot">
       <div class="user-chip" id="user-chip"><span class="avatar-dot">🎅</span><div><div class="user-name" id="user-name">—</div><div class="user-role" id="user-role">Admin</div></div></div>
       <button type="button" class="btn btn-ghost btn-sm btn-block" id="logout-btn">Log out</button>
+      <div class="admin-credit">hosted by <a href="https://hackclub.slack.com/team/U09A2B4JQ0G" target="_blank" rel="noopener">@wkc</a></div>
     </div>
   </aside>
   <main class="admin-main">

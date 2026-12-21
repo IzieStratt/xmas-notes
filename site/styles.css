@@ -657,3 +657,6 @@ table.data tr.clickable { cursor: pointer; }
 }
 .toast.error { background: var(--crimson); color: #fff; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+.admin-credit { text-align: center; font-size: 11px; color: var(--text-faint); }
+.admin-credit a { color: inherit; }
