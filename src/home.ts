@@ -44,14 +44,14 @@ export function editable(note: Note): boolean {
 
 // Why this sender cannot edit any note right now, or null when they can. An
 // edited note is new text for the reviewers, so edits follow the same gate as
-// writing (pause, close time, allow-list) and the admin's withdraw switch,
+// writing (pause, close time, allow-list) and the admin's own edit switch,
 // and stop when reviews close: a note edited after that could never be
 // approved again and would be held instead of delivered.
 export async function editClosedReason(env: Env, person: Person): Promise<string | null> {
   if (person.banned) return M.errSenderBanned
   if (person.opted_out) return M.errSenderOptedOut
   const s = await allSettings(env.DB)
-  if (!isOn(s.allow_withdraw)) return M.errEditDisabled
+  if (!isOn(s.allow_edit)) return M.errEditDisabled
   if (!(await submissionsGate(env, person)).open) return M.errEditClosed
   const reviewClose = Date.parse(s.review_close ?? '')
   if (!Number.isNaN(reviewClose) && Date.now() >= reviewClose) return M.errEditClosed

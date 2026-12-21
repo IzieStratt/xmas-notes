@@ -218,15 +218,24 @@ describe('which notes can be edited', () => {
     expect(row(sqlite, id).body).toBe('merry christmas')
   })
 
-  test('the same switches and clocks as withdrawing and writing', async () => {
+  test('turning withdrawing off leaves editing on', async () => {
+    const { env, sqlite } = setup()
+    const id = await sentIn(env, sqlite)
+    sqlite.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_withdraw', '0')").run()
+    clearSettingsCache()
+    expect(await edit(env, id, 'something else')).toEqual({})
+    expect(row(sqlite, id).body).toBe('something else')
+  })
+
+  test('its own switch, and the same clocks as writing', async () => {
     const { env, sqlite } = setup()
     const id = await sentIn(env, sqlite)
     const refused = async () => JSON.stringify((await edit(env, id, 'something else')).view ?? {})
 
-    sqlite.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_withdraw', '0')").run()
+    sqlite.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_edit', '0')").run()
     clearSettingsCache()
     expect(await refused()).toContain(M.errEditDisabled)
-    sqlite.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_withdraw', '1')").run()
+    sqlite.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_edit', '1')").run()
 
     sqlite.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('submissions_paused', '1')").run()
     clearSettingsCache()
