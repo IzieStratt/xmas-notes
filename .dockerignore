@@ -1,0 +1,8 @@
+node_modules
+.git
+.github
+.wrangler
+dist
+dist-orchard
+*.log
+.DS_Store

@@ -337,10 +337,11 @@ export async function warmTimezones(env: Env, _now: Date, budget: CronBudget): P
   const limit = Math.min(TZ_WARM_PER_TICK, budget.left)
   if (limit <= 0) return
   const rows = await env.DB.prepare(
-    `SELECT DISTINCT n.recipient_id AS id FROM notes n
-     WHERE n.status = 'approved' AND n.demo = 0
-       AND NOT EXISTS (SELECT 1 FROM user_tz t WHERE t.user_id = n.recipient_id)
-     ORDER BY RANDOM() LIMIT ?1`
+    `SELECT id FROM (
+       SELECT DISTINCT n.recipient_id AS id FROM notes n
+       WHERE n.status = 'approved' AND n.demo = 0
+         AND NOT EXISTS (SELECT 1 FROM user_tz t WHERE t.user_id = n.recipient_id)
+     ) ORDER BY RANDOM() LIMIT ?1`
   )
     .bind(limit)
     .all<{ id: string }>()

@@ -10,12 +10,22 @@
     "test": "bun test",
     "check": "npm run typecheck && npm test",
     "db:schema:local": "wrangler d1 execute xmas-notes --local --file migrations/0001_init.sql",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "orchard:build": "esbuild orchard/server.ts orchard/cron.ts orchard/migrate.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outdir=dist-orchard",
+    "orchard:start": "node dist-orchard/server.js",
+    "orchard:cron": "node dist-orchard/cron.js",
+    "orchard:migrate": "node dist-orchard/migrate.js",
+    "orchard:smoke": "bun orchard/smoke.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4",
     "@types/bun": "^1.4.5",
+    "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.0",
     "wrangler": "^4"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }
