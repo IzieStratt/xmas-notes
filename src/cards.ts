@@ -65,20 +65,46 @@ export function aiBlocks(note: Note): Block[] {
   return []
 }
 
+// A short fingerprint of the text a card shows. The approve and reject
+// buttons carry it, so a click on a card that still shows the text from
+// before the sender edited the note can be told apart and refused.
+// (cyrb53: sync, no crypto needed, and the write itself is guarded on the
+// full text as well.)
+export function bodyTag(body: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < body.length; i++) {
+    const ch = body.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+// "<note id>:<body tag>" on a review button, back into its parts. Cards
+// posted before tags existed carry the id alone.
+export function parseReviewValue(value: unknown): { noteId: number; tag?: string } {
+  const [id, tag] = String(value ?? '').split(':')
+  return { noteId: Number(id), tag: tag || undefined }
+}
+
 function reviewButtons(note: Note, info: CardInfo): Block {
   const images = viewImagesButton(note, info)
+  const value = `${note.id}:${bodyTag(note.body)}`
   return actions(
     button({
       action_id: 'review_approve',
       text: M.btnApprove,
       style: 'primary',
-      value: String(note.id),
+      value,
     }),
     button({
       action_id: 'review_reject',
       text: M.btnReject,
       style: 'danger',
-      value: String(note.id),
+      value,
     }),
     ...(images ? [images] : [])
   )
@@ -164,6 +190,12 @@ export function rejectedCard(note: Note, info: CardInfo): Block[] {
 
 export function withdrawnCard(note: Note, info: CardInfo): Block[] {
   return verdictCard(note, info, M.cardWithdrawn)
+}
+
+// The card a sender's edit leaves behind: the text as it was, no buttons, and
+// a line saying a fresh card carries the new text.
+export function editedCard(note: Note, info: CardInfo): Block[] {
+  return verdictCard(note, info, M.cardEdited)
 }
 
 export function cancelledCard(note: Note, info: CardInfo): Block[] {

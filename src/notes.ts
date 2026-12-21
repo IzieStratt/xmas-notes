@@ -242,28 +242,42 @@ function changed(result: D1Result): boolean {
   return (result.meta?.changes ?? 0) > 0
 }
 
-export async function approveNote(db: D1Database, id: number, by: string): Promise<boolean> {
-  const result = await db
-    .prepare(
-      "UPDATE notes SET status = 'approved', reject_reason = NULL, reject_detail = NULL, reviewed_by = ?2, reviewed_at = ?3 WHERE id = ?1 AND status = 'pending'"
-    )
-    .bind(id, by, nowIso())
-    .run()
+// `seenBody` is the text the decision was made on. When given, the write only
+// applies while the note still holds exactly that text, so a sender's edit
+// landing at the same moment cannot be approved (or rejected) unread.
+export async function approveNote(
+  db: D1Database,
+  id: number,
+  by: string,
+  seenBody?: string
+): Promise<boolean> {
+  const sql =
+    "UPDATE notes SET status = 'approved', reject_reason = NULL, reject_detail = NULL, reviewed_by = ?2, reviewed_at = ?3 WHERE id = ?1 AND status = 'pending'"
+  const result =
+    seenBody === undefined
+      ? await db.prepare(sql).bind(id, by, nowIso()).run()
+      : await db.prepare(`${sql} AND body = ?4`).bind(id, by, nowIso(), seenBody).run()
   return changed(result)
 }
 
 export async function rejectNote(
   db: D1Database,
   id: number,
-  opts: { by: string; reason: string; detail?: string | null; pendingOnly?: boolean }
+  opts: {
+    by: string
+    reason: string
+    detail?: string | null
+    pendingOnly?: boolean
+    seenBody?: string
+  }
 ): Promise<boolean> {
   const from = opts.pendingOnly ? "('pending')" : "('pending', 'approved')"
-  const result = await db
-    .prepare(
-      `UPDATE notes SET status = 'rejected', reject_reason = ?2, reject_detail = ?3, reviewed_by = ?4, reviewed_at = ?5 WHERE id = ?1 AND status IN ${from}`
-    )
-    .bind(id, opts.reason, opts.detail ?? null, opts.by, nowIso())
-    .run()
+  const sql = `UPDATE notes SET status = 'rejected', reject_reason = ?2, reject_detail = ?3, reviewed_by = ?4, reviewed_at = ?5 WHERE id = ?1 AND status IN ${from}`
+  const args = [id, opts.reason, opts.detail ?? null, opts.by, nowIso()]
+  const result =
+    opts.seenBody === undefined
+      ? await db.prepare(sql).bind(...args).run()
+      : await db.prepare(`${sql} AND body = ?6`).bind(...args, opts.seenBody).run()
   return changed(result)
 }
 
@@ -274,6 +288,51 @@ export async function withdrawNote(db: D1Database, id: number): Promise<boolean>
     .prepare(
       "UPDATE notes SET status = 'withdrawn', reject_reason = NULL, reject_detail = NULL, send_at = NULL WHERE id = ?1 AND status IN ('pending', 'approved')"
     )
+    .bind(id)
+    .run()
+  return changed(result)
+}
+
+// While an edited note is between its old card and its new one, review_ts
+// holds this marker: the cron's missing-card repair leaves it alone (it only
+// takes NULL) and no card can decide the note.
+export const EDIT_MARKER = 'posting:edit'
+
+// The sender rewrote their note. One write swaps the text and puts the note
+// back to pending with every trace of the earlier review cleared, so the new
+// text can never ride on the old approval. It only applies while the note is
+// still the sender's, still holds the text the sender was shown, is still
+// pending or approved, has a posted card (so no first review pass is still in
+// flight) and is not a bulk or demo note. True when this call made the edit.
+export async function editNoteBody(
+  db: D1Database,
+  id: number,
+  senderId: string,
+  oldBody: string,
+  newBody: string
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE notes SET body = ?2, status = 'pending', reject_reason = NULL, reject_detail = NULL,
+         reviewed_by = NULL, reviewed_at = NULL, send_at = NULL,
+         ai_score = NULL, ai_note = NULL, ai_decision = NULL, ai_model = NULL, ai_reviewed_at = NULL,
+         review_ts = '${EDIT_MARKER}', review_channel = NULL, review_redacted = 0
+       WHERE id = ?1 AND sender_id = ?3 AND body = ?4
+         AND status IN ('pending', 'approved')
+         AND bulk_group IS NULL AND demo = 0
+         AND review_ts IS NOT NULL AND review_ts NOT LIKE 'posting:%'`
+    )
+    .bind(id, newBody, senderId, oldBody)
+    .run()
+  return changed(result)
+}
+
+// The edit is done (or failed): the marker must not stay, or the note would
+// sit pending with no card and no repair. True when the marker was still
+// there, which means no new card was posted.
+export async function releaseEditMarker(db: D1Database, id: number): Promise<boolean> {
+  const result = await db
+    .prepare(`UPDATE notes SET review_ts = NULL WHERE id = ?1 AND review_ts = '${EDIT_MARKER}'`)
     .bind(id)
     .run()
   return changed(result)

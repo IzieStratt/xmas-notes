@@ -72,6 +72,8 @@ import {
 } from './senddm'
 import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
+import { openEditModal, submitEdit } from './flow-edit'
+import { parseReviewValue } from './cards'
 import { ensurePerson, setHomeTab } from './people'
 import { canReview, isAdmin } from './roles'
 import { leaderboardModal } from './reviewers'
@@ -185,6 +187,8 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openWriteModal(env, actor, trigger)
     case 'withdraw':
       return openWithdrawModal(env, actor, Number(action.value), trigger)
+    case 'edit_note':
+      return openEditModal(env, actor, Number(action.value), trigger)
     case 'opt_out':
       return openView(env, actor, optOutWarnModal(), trigger)
     case 'opt_in':
@@ -215,10 +219,16 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openView(env, actor, await adminDmEditModal(env, Number(action.value)), trigger)
     case 'admin_stats_canvas':
       return runStatsCanvas(env, actor)
-    case 'review_approve':
-      return runApprove(env, actor, Number(action.value))
-    case 'review_reject':
-      return openRejectModal(env, actor, Number(action.value), trigger)
+    // The value carries the note id and a tag of the text the card shows, so
+    // a card left behind by a sender's edit cannot decide the new text.
+    case 'review_approve': {
+      const { noteId, tag } = parseReviewValue(action.value)
+      return runApprove(env, actor, noteId, { tag, channel: payload.channel?.id })
+    }
+    case 'review_reject': {
+      const { noteId, tag } = parseReviewValue(action.value)
+      return openRejectModal(env, actor, noteId, trigger, tag)
+    }
     case 'review_retract':
       return openRetractModal(env, actor, Number(action.value), trigger)
     case 'admin_settings_schedule':
@@ -286,6 +296,8 @@ async function dispatchView(
       return submitRetract(env, payload, ctx)
     case 'withdraw_confirm':
       return submitWithdraw(env, payload, ctx)
+    case 'edit_note':
+      return submitEdit(env, payload, ctx)
     case 'opt_out_confirm':
       ctx.waitUntil(runOptOut(env, payload.user.id).catch((err) => log('opt out failed', err)))
       return {}

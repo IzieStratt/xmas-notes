@@ -266,6 +266,23 @@ const DRAFTS = {
   reviewOptInLate: '<@{user}> opted back in to xmas notes, too late to restore anything.',
   errWithdrawDisabled: 'Withdrawing is turned off for this event.',
 
+  // --- edit a note that is already in ---
+  btnEdit: 'Edit',
+  editModalTitle: 'Edit your note',
+  editSubmit: 'Save and re-send',
+  editIntro: 'Your note to {recipient}. Change the words and save.',
+  editHint:
+    'An edited note is reviewed again before it can be delivered, even if it was already approved. Only the words change: who it is for, whether it is anonymous and any pictures stay the same.',
+  errEditState: 'This note can no longer be edited.',
+  errEditTooLate: 'Too late to edit this note: it goes out soon.',
+  errEditClosed: 'Editing is closed now, so this note stays as it is.',
+  errEditDisabled: 'Editing is turned off for this event.',
+  errEditBusy: 'This note is still being sent for review. Try again in a minute.',
+  errEditPhantom: 'That phrase is only for rehearsals. Write a new note to try one.',
+  cardEdited: 'Edited by the sender. This is the old text: the new text has its own card.',
+  errCardStale:
+    'That card is out of date: the sender edited the note. Use the newest card for it.',
+
   // --- status lines in "your notes" ---
   statusPending: 'Waiting for review',
   statusApproved: 'Approved, queued for midnight on 25 December',
