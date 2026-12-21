@@ -3,9 +3,11 @@ import { Database } from 'bun:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
 import { decisionForScore, parseAiResponse, reviewBody } from '../src/ai'
-import { postToReview } from '../src/flow-send'
+import { aiOptInModal, postToReview, submitAiOptIn } from '../src/flow-send'
 import { runSenderRequestReview } from '../src/flow-review'
 import { insertNote, getNote } from '../src/notes'
+import { claimAiPrompt, getPerson } from '../src/people'
+import { homeBlocks } from '../src/home'
 import { clearReviewerCache } from '../src/roles'
 import { clearSettingsCache } from '../src/settings'
 
@@ -85,7 +87,7 @@ describe('reviewBody', () => {
   })
 })
 
-function setup(aiContent: string) {
+function setup(aiContent: string, opts: { optIn?: number; asked?: number } = {}) {
   const sqlite = new Database(':memory:')
   const dir = path.join(import.meta.dir, '..', 'migrations')
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
@@ -113,6 +115,9 @@ function setup(aiContent: string) {
     else if (method === 'chat.postMessage' || method === 'chat.update') { ts++; data = { ok: true, ts: String(ts) } }
     return new Response(JSON.stringify(data), { status: 200 })
   }) as any
+  sqlite
+    .prepare("INSERT INTO people (user_id, first_seen, ai_opt_in, ai_asked) VALUES (?, '2026-12-01T00:00:00Z', ?, ?)")
+    .run(SENDER, opts.optIn ?? 1, opts.asked ?? 1)
   const env = {
     DB: d1Shim(sqlite),
     OWNER_ID: OWNER,
@@ -213,5 +218,69 @@ describe('AI first pass on a single note', () => {
     expect((await getNote(env.DB, id))?.status).toBe('pending')
     const left = sqlite.query('SELECT COUNT(*) AS n FROM note_images WHERE note_id = ?').get(id) as { n: number }
     expect(left.n).toBe(1)
+  })
+})
+
+
+describe('AI review opt-in', () => {
+  test('senders who have not opted in go to human review and never call AI', async () => {
+    const { env, calls } = setup('{"badness": 2, "reason": "lovely"}', { optIn: 0, asked: 1 })
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'merry christmas', anonymous: false })
+    await postToReview(env, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('pending')
+    expect(note?.ai_score).toBeNull()
+    expect(calls.filter((c) => c.method === 'ai')).toHaveLength(0)
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const card = posts.find((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('review_approve'))
+    expect(card).toBeTruthy()
+  })
+
+  test('the one-time prompt is claimed once and the modal says humans still check', async () => {
+    const { env, sqlite } = setup('{}', { optIn: 0, asked: 0 })
+    expect(await claimAiPrompt(env.DB, SENDER)).toBe(true)
+    expect(await claimAiPrompt(env.DB, SENDER)).toBe(false)
+    const modal = JSON.stringify(aiOptInModal())
+    expect(modal).toContain('still checked by humans')
+    expect(modal).toContain('app home')
+    expect(modal).toContain('Yes, use AI review')
+    expect(modal).toContain('No, human review only')
+    expect(modal).toContain('block_ai_opt_in')
+    // Choosing yes stores the pref.
+    const pending: Promise<unknown>[] = []
+    const res = await submitAiOptIn(
+      env,
+      {
+        user: { id: SENDER },
+        view: {
+          state: { values: { block_ai_opt_in: { choice: { selected_option: { value: '1' } } } } },
+        },
+      },
+      { waitUntil: (p: Promise<unknown>) => pending.push(p) } as any
+    )
+    expect(res).toEqual({})
+    await Promise.all(pending)
+    const person = await getPerson(env.DB, SENDER)
+    expect(person?.ai_opt_in).toBe(1)
+    expect(person?.ai_asked).toBe(1)
+    expect(sqlite).toBeTruthy()
+  })
+
+  test('App Home shows the AI toggle and can be used to pull out / back in', async () => {
+    const { env } = setup('{}', { optIn: 0, asked: 1 })
+    let blocks = JSON.stringify(await homeBlocks(env, SENDER))
+    expect(blocks).toContain('ai_opt_in')
+    expect(blocks).toContain('turn on AI review')
+    await submitAiOptIn(
+      env,
+      {
+        user: { id: SENDER },
+        view: { state: { values: { block_ai_opt_in: { choice: { selected_option: { value: '1' } } } } } },
+      },
+      { waitUntil: () => {} } as any
+    )
+    blocks = JSON.stringify(await homeBlocks(env, SENDER))
+    expect(blocks).toContain('ai_opt_out')
+    expect(blocks).toContain('turn off AI review')
   })
 })

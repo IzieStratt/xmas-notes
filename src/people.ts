@@ -14,6 +14,8 @@ export interface Person {
   demo: number
   demo_by: string | null
   demo_at: string | null
+  ai_opt_in?: number
+  ai_asked?: number
 }
 
 export async function getPerson(db: D1Database, userId: string): Promise<Person | null> {
@@ -44,6 +46,22 @@ export async function setOptedOut(
   await db
     .prepare('UPDATE people SET opted_out = ?2, opted_out_at = ?3 WHERE user_id = ?1')
     .bind(userId, on ? 1 : 0, on ? nowIso() : null)
+    .run()
+}
+
+// One-time AI review prompt: exactly one caller claims the right to show it.
+export async function claimAiPrompt(db: D1Database, userId: string): Promise<boolean> {
+  const res = await db
+    .prepare('UPDATE people SET ai_asked = 1 WHERE user_id = ?1 AND ai_asked = 0')
+    .bind(userId)
+    .run()
+  return (res.meta?.changes ?? 0) > 0
+}
+
+export async function setAiOptIn(db: D1Database, userId: string, on: boolean): Promise<void> {
+  await db
+    .prepare('UPDATE people SET ai_opt_in = ?2, ai_asked = 1 WHERE user_id = ?1')
+    .bind(userId, on ? 1 : 0)
     .run()
 }
 

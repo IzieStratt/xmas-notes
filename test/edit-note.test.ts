@@ -100,6 +100,13 @@ function setup(opts: { reviewers?: string[]; ai?: string } = {}) {
     }
     return new Response(JSON.stringify(data), { status: 200 })
   }) as any
+  if (opts.ai) {
+    sqlite
+      .prepare(
+        "INSERT OR IGNORE INTO people (user_id, first_seen, ai_opt_in, ai_asked) VALUES (?, '2026-12-01T00:00:00Z', 1, 1)"
+      )
+      .run(SENDER)
+  }
   const env = {
     DB: d1Shim(sqlite),
     OWNER_ID: OWNER,

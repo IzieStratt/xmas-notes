@@ -143,9 +143,22 @@ function tabBar(current: HomePage, showAdmin: boolean, showBulk: boolean): Block
   return actions(...tabs)
 }
 
+function aiPrefBlocks(person: Person): Block[] {
+  const on = person.ai_opt_in === 1
+  return [
+    divider(),
+    context(on ? M.aiPrefOn : M.aiPrefOff),
+    actions(
+      on
+        ? button({ action_id: 'ai_opt_out', text: M.btnAiOptOut })
+        : button({ action_id: 'ai_opt_in', text: M.btnAiOptIn })
+    ),
+  ]
+}
+
 // Bulk notes: Private Access Only. Only people on the bulk access list
 // (admins included) ever see the tab.
-async function bulkPage(env: Env, userId: string): Promise<Block[]> {
+async function bulkPage(env: Env, userId: string, person: Person): Promise<Block[]> {
   const groups = await listSenderBulkGroups(env.DB, userId, 5)
   const blocks: Block[] = [
     section(M.bulkIntro),
@@ -173,6 +186,7 @@ async function bulkPage(env: Env, userId: string): Promise<Block[]> {
       )
     }
   }
+  blocks.push(...aiPrefBlocks(person))
   return blocks
 }
 
@@ -287,7 +301,7 @@ export async function homeBlocks(
     return blocks
   }
   if (current === 'bulk') {
-    blocks.push(...(await bulkPage(env, userId)))
+    blocks.push(...(await bulkPage(env, userId, person)))
     return blocks
   }
 
@@ -385,6 +399,7 @@ export async function homeBlocks(
     }
   }
 
+  blocks.push(...aiPrefBlocks(person))
   blocks.push(divider())
   blocks.push(context(M.creditLine))
   blocks.push(divider())

@@ -44,7 +44,7 @@ import {
   submitReject,
   submitRetract,
 } from './flow-review'
-import { openWriteModal, submitWrite } from './flow-send'
+import { openWriteModal, submitAiOptIn, submitWrite } from './flow-send'
 import {
   bulkComposeModal,
   bulkRejectModal,
@@ -74,7 +74,7 @@ import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
 import { openEditModal, submitEdit } from './flow-edit'
 import { parseReviewValue } from './cards'
-import { ensurePerson, setHomeTab } from './people'
+import { ensurePerson, setAiOptIn, setHomeTab } from './people'
 import { canReview, isAdmin } from './roles'
 import { leaderboardModal } from './reviewers'
 import { openView, postEphemeral, updateView } from './slack'
@@ -193,6 +193,13 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return openView(env, actor, optOutWarnModal(), trigger)
     case 'opt_in':
       return runOptIn(env, actor)
+    case 'ai_opt_in':
+    case 'ai_opt_out': {
+      await ensurePerson(env.DB, actor)
+      await setAiOptIn(env.DB, actor, actionId === 'ai_opt_in')
+      await republishHome(env, actor)
+      return
+    }
     case 'bulk_new':
       return openView(env, actor, await bulkComposeModal(env, actor), trigger)
     case 'ai_to_manual':
@@ -290,6 +297,8 @@ async function dispatchView(
   switch (payload.view.callback_id) {
     case 'write_note':
       return submitWrite(env, payload, ctx)
+    case 'ai_opt_in':
+      return submitAiOptIn(env, payload, ctx)
     case 'reject_reason':
       return submitReject(env, payload, ctx)
     case 'retract':

@@ -14,6 +14,7 @@ import {
   radio,
   richTextInput,
   section,
+  context,
   actions,
   button,
   usersSelect,
@@ -40,7 +41,7 @@ import {
   setSenderTs,
   type Note,
 } from './notes'
-import { ensurePerson, getPerson } from './people'
+import { claimAiPrompt, ensurePerson, getPerson, setAiOptIn } from './people'
 import { canReview, isOwner, isReviewer, listReviewers } from './roles'
 import { republishHome, submissionsGate } from './home'
 import { allSettings, getNumberSetting, isOn } from './settings'
@@ -260,7 +261,11 @@ export async function submitWrite(
   env: Env,
   payload: any,
   ctx: ExecutionContext
-): Promise<{ response_action: 'errors'; errors: Errors } | Record<string, never>> {
+): Promise<
+  | { response_action: 'errors'; errors: Errors }
+  | { response_action: 'update'; view: Record<string, unknown> }
+  | Record<string, never>
+> {
   const userId: string = payload.user.id
   const values = payload.view.state.values ?? {}
   // The recipient field is a user picker, so Slack hands back an id; the
@@ -492,12 +497,66 @@ export async function submitWrite(
     return {}
   }
 
+  // One-time AI review opt-in menu after a person's first note (or the first
+  // note after this shipped): everyone starts with ai_asked = 0.
+  let askAi = false
+  try {
+    if (Number(sender.ai_asked ?? 0) !== 1) askAi = await claimAiPrompt(env.DB, userId)
+  } catch (err) {
+    console.error('ai prompt claim failed', String(err))
+  }
+
   ctx.waitUntil(
     postToReview(env, noteId).catch(async (err) => {
       console.error('post to review failed', String(err))
       await logDebug(env.DB, 'post to review failed', `note ${noteId} ${String(err)}`)
     })
   )
+  if (askAi) return { response_action: 'update', view: aiOptInModal() }
+  return {}
+}
+
+export function aiOptInModal(): Record<string, unknown> {
+  return modal({
+    callback_id: 'ai_opt_in',
+    title: M.aiOptInModalTitle,
+    submit: M.aiOptInSubmit,
+    close: M.cancel,
+    blocks: [
+      section(M.aiOptInIntro),
+      input({
+        block_id: 'block_ai_opt_in',
+        label: M.aiOptInLabel,
+        element: radio({
+          action_id: 'choice',
+          options: [
+            { text: M.aiOptInYes, value: '1' },
+            { text: M.aiOptInNo, value: '0' },
+          ],
+        }),
+      }),
+      context(M.aiOptInHomeHint),
+    ],
+  })
+}
+
+export async function submitAiOptIn(
+  env: Env,
+  payload: any,
+  ctx: ExecutionContext
+): Promise<
+  | { response_action: 'errors'; errors: Record<string, string> }
+  | Record<string, never>
+> {
+  const userId: string = payload.user.id
+  const choice: string =
+    payload.view.state.values?.block_ai_opt_in?.choice?.selected_option?.value ?? ''
+  if (choice !== '1' && choice !== '0') {
+    return { response_action: 'errors', errors: { block_ai_opt_in: M.aiOptInPick } }
+  }
+  await ensurePerson(env.DB, userId)
+  await setAiOptIn(env.DB, userId, choice === '1')
+  ctx.waitUntil(republishHome(env, userId).catch(() => {}))
   return {}
 }
 
@@ -573,9 +632,10 @@ export async function postToReview(env: Env, noteId: number): Promise<void> {
   const initial = await getNote(env.DB, noteId)
   if (!initial) return
 
-  // AI first pass. Any failure returns null and the note just takes the
-  // normal human review path below.
-  const verdict = await reviewBody(env, initial.body)
+  // AI first pass only for senders who opted in. Any failure returns null and
+  // the note just takes the normal human review path below.
+  const sender = await getPerson(env.DB, initial.sender_id)
+  const verdict = sender?.ai_opt_in === 1 ? await reviewBody(env, initial.body) : null
   if (verdict?.decision === 'approved') {
     // The model only ever reads the text. A note with pictures has to be
     // seen by a human, so it is never auto-approved; if the image lookup

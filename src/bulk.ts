@@ -462,7 +462,7 @@ export async function runBulkSubmit(env: Env, groupId: number): Promise<void> {
   let approvedBy: string | null = null
   let approvedAt: string | null = null
   let rejectReason: string | null = null
-  const verdict = await reviewBody(env, group.body)
+  const verdict = person.ai_opt_in === 1 ? await reviewBody(env, group.body) : null
   if (verdict) {
     await setBulkGroupAi(env.DB, groupId, {
       score: verdict.score,
