@@ -28,6 +28,36 @@ export function withdrawable(note: Note): boolean {
   return note.status === 'pending' || note.status === 'approved'
 }
 
+// Whether this note is one its sender could rewrite: still waiting or
+// approved, written by hand (bulk notes share one text across a group, demo
+// notes skip review) and with a card posted, so no review pass or earlier
+// edit is still in flight for it.
+export function editable(note: Note): boolean {
+  return (
+    withdrawable(note) &&
+    !note.bulk_group &&
+    note.demo !== 1 &&
+    !!note.review_ts &&
+    !note.review_ts.startsWith('posting:')
+  )
+}
+
+// Why this sender cannot edit any note right now, or null when they can. An
+// edited note is new text for the reviewers, so edits follow the same gate as
+// writing (pause, close time, allow-list) and the admin's withdraw switch,
+// and stop when reviews close: a note edited after that could never be
+// approved again and would be held instead of delivered.
+export async function editClosedReason(env: Env, person: Person): Promise<string | null> {
+  if (person.banned) return M.errSenderBanned
+  if (person.opted_out) return M.errSenderOptedOut
+  const s = await allSettings(env.DB)
+  if (!isOn(s.allow_withdraw)) return M.errEditDisabled
+  if (!(await submissionsGate(env, person)).open) return M.errEditClosed
+  const reviewClose = Date.parse(s.review_close ?? '')
+  if (!Number.isNaN(reviewClose) && Date.now() >= reviewClose) return M.errEditClosed
+  return null
+}
+
 export function statusLineFor(note: Note, recipientName: string, late: boolean): string {
   if (withdrawable(note) && late) {
     return fmt(M.withdrawTooLate, { recipient: recipientName })
@@ -291,6 +321,7 @@ export async function homeBlocks(
   blocks.push(divider(), header(M.homeYourNotes))
 
   const allowWithdraw = isOn((await allSettings(env.DB)).allow_withdraw)
+  const allowEdit = (await editClosedReason(env, person)) === null
   const notes = await listSenderNotes(env.DB, userId, 10)
   if (notes.length === 0) {
     blocks.push(section(M.homeNoNotes))
@@ -318,6 +349,7 @@ export async function homeBlocks(
           body: previewText(note.body, 80),
           status: statusLineFor(note, recipientName, late),
           canWithdraw: canWithdraw && !late,
+          canEdit: allowEdit && editable(note) && !late,
           hasImages: (imagesByNote.get(note.id) ?? []).length > 0,
         }
       })
@@ -325,6 +357,11 @@ export async function homeBlocks(
     for (const row of rows) {
       blocks.push(section(`*${row.name}*\n${row.body}\n_${row.status}_`))
       const buttons: Block[] = []
+      if (row.canEdit) {
+        buttons.push(
+          button({ action_id: 'edit_note', text: M.btnEdit, value: String(row.note.id) })
+        )
+      }
       if (row.canWithdraw && allowWithdraw) {
         buttons.push(
           button({

@@ -13,7 +13,9 @@ import {
 } from './blocks'
 import {
   approvedCard,
+  bodyTag,
   cancelledCard,
+  parseReviewValue,
   heldCard,
   pendingCard,
   rejectedCard,
@@ -27,6 +29,7 @@ import { refreshDigest } from './digest'
 import { republishHome } from './home'
 import { M, fmt } from './messages'
 import {
+  EDIT_MARKER,
   clearReviewDms,
   getNote,
   listReviewDms,
@@ -144,15 +147,48 @@ export async function repairCardBlocks(env: Env, note: Note): Promise<Block[]> {
   }
 }
 
+// What the reviewer was looking at when they clicked: the body tag on the
+// card's button and the channel the card is in.
+export interface SeenCard {
+  tag?: string
+  channel?: string
+}
+
+// A sender can edit a note that already has a card. The decision must be on
+// the text as it is now: a card that still shows the old text (its tag no
+// longer matches), or any card while the edit is still being re-posted, is
+// refused and the reviewer is told why.
+async function blockStaleCard(
+  env: Env,
+  actorId: string,
+  note: Note,
+  seen?: SeenCard
+): Promise<boolean> {
+  const stale =
+    note.review_ts === EDIT_MARKER || (!!seen?.tag && seen.tag !== bodyTag(note.body))
+  if (!stale) return false
+  await postEphemeral(env, seen?.channel ?? env.REVIEW_CHANNEL_ID, actorId, M.errCardStale).catch(
+    () => {}
+  )
+  return true
+}
+
 // --- approve ---
 
-export async function runApprove(env: Env, actorId: string, noteId: number): Promise<void> {
+export async function runApprove(
+  env: Env,
+  actorId: string,
+  noteId: number,
+  seen?: SeenCard
+): Promise<void> {
   if (!(await guardReviewer(env, actorId))) return
   const note = await getNote(env.DB, noteId)
   if (!note || note.status !== 'pending') return
   if (await blockBulkSelfReview(env, actorId, note)) return
-  // A second click, or a withdrawal that landed first, stops here.
-  if (!(await approveNote(env.DB, noteId, actorId))) return
+  if (await blockStaleCard(env, actorId, note, seen)) return
+  // A second click, or a withdrawal that landed first, stops here. So does an
+  // edit: the write only applies to the text that was just checked.
+  if (!(await approveNote(env.DB, noteId, actorId, note.body))) return
   const fresh = await getNote(env.DB, noteId)
   if (!fresh) return
   // The note is approved whatever happens next: a card or DM that fails must
@@ -189,13 +225,15 @@ export async function runApprove(env: Env, actorId: string, noteId: number): Pro
 
 // --- reject ---
 
-export function rejectModal(noteId: number): Record<string, unknown> {
+// `tag` is the body tag from the card that was clicked; it rides along so the
+// rejection lands only on the text that card showed.
+export function rejectModal(noteId: number, tag?: string): Record<string, unknown> {
   return modal({
     callback_id: 'reject_reason',
     title: M.rejectModalTitle,
     submit: M.rejectSubmit,
     close: M.cancel,
-    private_metadata: String(noteId),
+    private_metadata: tag ? `${noteId}:${tag}` : String(noteId),
     blocks: [
       input({
         block_id: 'block_reject_reason',
@@ -223,9 +261,10 @@ export async function openRejectModal(
   env: Env,
   userId: string,
   noteId: number,
-  triggerId?: string
+  triggerId?: string,
+  tag?: string
 ): Promise<void> {
-  await openView(env, userId, rejectModal(noteId), triggerId)
+  await openView(env, userId, rejectModal(noteId, tag), triggerId)
 }
 
 export async function submitReject(
@@ -233,7 +272,7 @@ export async function submitReject(
   payload: any,
   ctx: ExecutionContext
 ): Promise<{ response_action: 'errors'; errors: Record<string, string> } | Record<string, never>> {
-  const noteId = Number(payload.view.private_metadata)
+  const { noteId, tag } = parseReviewValue(payload.view.private_metadata)
   const values = payload.view.state.values ?? {}
   const reason: string = values.block_reject_reason?.reason?.selected_option?.value ?? ''
   const detail: string = (values.block_reject_other?.other?.value ?? '').trim()
@@ -245,7 +284,7 @@ export async function submitReject(
 
   const actorId: string = payload.user.id
   ctx.waitUntil(
-    runReject(env, actorId, noteId, reason, detail).catch((err) =>
+    runReject(env, actorId, noteId, reason, detail, { tag }).catch((err) =>
       console.error('reject failed', String(err))
     )
   )
@@ -257,17 +296,20 @@ export async function runReject(
   actorId: string,
   noteId: number,
   reason: string,
-  detail: string
+  detail: string,
+  seen?: SeenCard
 ): Promise<void> {
   if (!(await guardReviewer(env, actorId))) return
   const note = await getNote(env.DB, noteId)
   if (!note || note.status !== 'pending') return
   if (await blockBulkSelfReview(env, actorId, note)) return
+  if (await blockStaleCard(env, actorId, note, seen)) return
   const rejected = await rejectNote(env.DB, noteId, {
     by: actorId,
     reason,
     detail: reason === M.rejectReasonOther ? detail : null,
     pendingOnly: true,
+    seenBody: note.body,
   })
   if (!rejected) return
 
