@@ -830,181 +830,77 @@ function serveStatic(pathname: string): Response | null {
 }
 
 function renderHomePage(loggedIn: boolean): string {
+  const tabs: [string, string][] = [
+    ['home', 'Home'],
+    ['notes', 'Notes'],
+    ['approved', 'Approved'],
+    ['delivered', 'Delivered'],
+    ['people', 'People'],
+    ['daily', 'Daily'],
+    ['schedule', 'Schedule'],
+    ['orchard', 'Orchard'],
+  ]
+  const links = (cls: string) =>
+    tabs
+      .map(
+        ([id, label]) =>
+          `<a href="#${id}" data-tab="${id}" class="tab${id === 'home' ? ' active' : ''}"${
+            id === 'home' ? ' aria-current="page"' : ''
+          }>${label}</a>`
+      )
+      .join('')
+  const footer = `
+      ${loggedIn ? `<a href="/admin">open dashboard</a>` : `<a href="/login">admin login</a>`}
+      <a href="/status.json">status</a>
+      <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>`
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Christmas Notes</title>
-<meta name="description" content="Write a Christmas note for anyone in Hack Club. A human checks it, and it arrives at local midnight on Christmas Day.">
+<title>christmas notes</title>
+<meta name="description" content="send christmas notes in the Hack Club Slack!">
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
-<link rel="stylesheet" href="/site/styles.css">
+<link rel="stylesheet" href="/site/simple.css">
 </head>
-<body class="site">
-<header class="topbar">
-  <a class="brand" href="/"><img src="/site/emoji/xmas-notes.png" alt="" class="brand-emoji"><span>Christmas Notes</span></a>
-  <nav class="topnav" aria-label="Main">
-    <a href="#how">How it works</a>
-    <a href="#stats">Stats</a>
-    <a href="#orchard">Orchard</a>
-  </nav>
-  <div class="topbar-actions">
-    <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme"><span id="theme-icon">◐</span></button>
-    ${loggedIn ? `<a class="btn btn-secondary btn-sm" href="/admin">Open dashboard</a>` : `<a class="btn btn-secondary btn-sm" href="/login">Admin login</a>`}
-  </div>
-</header>
-
-<main class="page">
-  <section class="hero">
-    <div class="hero-copy">
-      <div class="kicker"><img src="/site/emoji/christmas_tree.png" alt="" class="inline-emoji"> 25 December · local midnight</div>
-      <h1>Send a little<br><em>Christmas cheer.</em></h1>
-      <p class="lede">Write a Christmas note for anyone in the Hack Club Slack. Someone checks it, and it lands in their DMs at midnight on Christmas Day, wherever they are.</p>
-      <div class="hero-actions">
-        <a class="btn btn-primary" href="https://hackclub.slack.com/app_redirect?app=A0CQV6110KD">Write a note in Slack <span aria-hidden="true">→</span></a>
-        <a class="btn btn-secondary" href="#stats">See the stats</a>
-      </div>
-      <div class="status-row" id="phase-row">
-        <span class="dot dot-live"></span><span id="phase-text">Loading status…</span>
-      </div>
-    </div>
-    <div class="hero-art" aria-hidden="true">
-      <div class="glow"></div>
-      <div class="note-card card-a">
-        <div class="note-stamp"><img src="/site/emoji/santa.png" alt=""></div>
-        <div class="note-to">To: you</div>
-        <p>merry christmas! hope your day is full of good snacks and better people.</p>
-        <div class="note-sign">— someone who likes you</div>
-      </div>
-      <div class="note-card card-b">
-        <img src="/site/emoji/gift.png" alt="" class="float-emoji e1">
-        <img src="/site/emoji/sparkles.png" alt="" class="float-emoji e2">
-        <img src="/site/emoji/snowflake.png" alt="" class="float-emoji e3">
-        <img src="/site/emoji/bell.png" alt="" class="float-emoji e4">
-      </div>
-    </div>
-  </section>
-
-  <section id="stats" class="section">
-    <div class="section-head">
-      <div>
-        <div class="eyebrow">Right now</div>
-        <h2>The numbers so far</h2>
-      </div>
-      <span class="muted small" id="stats-updated">Live from Orchard</span>
-    </div>
-    <div class="metrics-grid">
-      <div class="card metric-card">
-        <div class="metric-label"><img src="/site/emoji/mailbox_with_mail.png" alt="" class="inline-emoji"> Notes written</div>
-        <div class="metric-value" id="m-total">—</div>
-        <div class="metric-sub" id="m-total-sub">real notes, not demo</div>
-      </div>
-      <div class="card metric-card">
-        <div class="metric-label"><img src="/site/emoji/white_check_mark.png" alt="" class="inline-emoji"> Approved</div>
-        <div class="metric-value" id="m-approved">—</div>
-        <div class="metric-sub">checked and ready</div>
-      </div>
-      <div class="card metric-card">
-        <div class="metric-label"><img src="/site/emoji/tada.png" alt="" class="inline-emoji"> Delivered</div>
-        <div class="metric-value" id="m-delivered">—</div>
-        <div class="metric-sub">arrived on Christmas Day</div>
-      </div>
-      <div class="card metric-card">
-        <div class="metric-label"><img src="/site/emoji/heart.png" alt="" class="inline-emoji"> People</div>
-        <div class="metric-value" id="m-recipients">—</div>
-        <div class="metric-sub" id="m-people-sub">getting notes</div>
-      </div>
-    </div>
-    <div class="two-col">
-      <div class="card chart-card">
-        <div class="card-head">
-          <div>
-            <div class="eyebrow">Last 14 days</div>
-            <h3>Notes written per day</h3>
+<body>
+<div class="shell">
+  <main class="main">
+    <nav class="tabs tabs-mobile" aria-label="Stats">${links('mobile')}</nav>
+    <section id="view-home" class="view">
+      <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
+      <h1>christmas notes</h1>
+      <p class="subtitle">send christmas notes in the Hack Club Slack!</p>
+      <div class="commands">
+        <div class="command">
+          <p class="command-label">write a note</p>
+          <div class="codebox">
+            <span>/send-note</span>
+            <button type="button" class="copy-btn" data-copy="/send-note" aria-label="Copy command" title="Copy">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            </button>
           </div>
         </div>
-        <div class="bar-chart" id="daily-chart" aria-label="Notes written per day"></div>
-      </div>
-      <div class="card timeline-card">
-        <div class="card-head">
-          <div>
-            <div class="eyebrow">Schedule</div>
-            <h3>How the season runs</h3>
+        <div class="command">
+          <p class="command-label">write a note, and pre-fill user</p>
+          <div class="codebox">
+            <span>/send-note <span class="accent">@user</span></span>
+            <button type="button" class="copy-btn" data-copy="/send-note " aria-label="Copy command" title="Copy">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            </button>
           </div>
         </div>
-        <ul class="timeline" id="timeline">
-          <li><span class="tl-label">Submissions open</span><span class="tl-value" id="tl-open">—</span></li>
-          <li><span class="tl-label">Submissions close</span><span class="tl-value" id="tl-close">—</span></li>
-          <li><span class="tl-label">Review closes</span><span class="tl-value" id="tl-review">—</span></li>
-          <li><span class="tl-label">Notes arrive</span><span class="tl-value">25 Dec · local midnight</span></li>
-        </ul>
       </div>
-    </div>
-  </section>
-
-  <section id="how" class="section">
-    <div class="section-head">
-      <div>
-        <div class="eyebrow">The bit that matters</div>
-        <h2>How it works</h2>
-      </div>
-    </div>
-    <div class="steps-grid">
-      <div class="card step-card">
-        <img src="/site/emoji/xmas-notes.png" alt="" class="step-emoji">
-        <div class="step-num">01</div>
-        <h3>Write it in Slack</h3>
-        <p>DM the bot or open its App Home. You can attach pictures, stay anonymous, and withdraw any time before the cutoff.</p>
-      </div>
-      <div class="card step-card">
-        <img src="/site/emoji/robot_face.png" alt="" class="step-emoji">
-        <div class="step-num">02</div>
-        <h3>Hack Club AI checks it</h3>
-        <p>Hack Club AI gives every note a first look. A human reviewer always has the final say and can overrule it.</p>
-      </div>
-      <div class="card step-card">
-        <img src="/site/emoji/gift.png" alt="" class="step-emoji">
-        <div class="step-num">03</div>
-        <h3>It arrives at midnight</h3>
-        <p>On Christmas Day your notes wait for each person's local midnight, then land in their DMs together.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="orchard" class="section">
-    <div class="section-head">
-      <div>
-        <div class="eyebrow">Powered by Orchard</div>
-        <h2>Running on Hack Club Orchard</h2>
-      </div>
-      <span class="pill pill-green" id="orchard-status">Running</span>
-    </div>
-    <div class="card orchard-card">
-      <div class="orchard-head">
-        <div>
-          <div class="orchard-title">xmas-notes <span class="muted">· deployment</span></div>
-          <div class="orchard-sub" id="orchard-build">build —</div>
-        </div>
-        <a class="btn btn-ghost btn-sm" href="/status.json" target="_blank" rel="noopener">status.json ↗</a>
-      </div>
-      <div class="orchard-grid">
-        <div class="mini-stat"><span class="mini-label">Container memory</span><span class="mini-value" id="or-mem">—</span><span class="mini-sub" id="or-mem-sub">—</span></div>
-        <div class="mini-stat"><span class="mini-label">CPU</span><span class="mini-value" id="or-cpu">—</span><span class="mini-sub">100m request</span></div>
-        <div class="mini-stat"><span class="mini-label">Postgres</span><span class="mini-value" id="or-db">—</span><span class="mini-sub" id="or-db-sub">—</span></div>
-        <div class="mini-stat"><span class="mini-label">Uptime</span><span class="mini-value" id="or-uptime">—</span><span class="mini-sub" id="or-pod">—</span></div>
-      </div>
-    </div>
-  </section>
-</main>
-
-<footer class="footer">
-  <div>Made with <img src="/site/emoji/heart.png" alt="" class="inline-emoji"> for the Hack Club Slack.</div>
-  <div class="footer-links">
-    <a href="/login">Admin login</a>
-    <a href="/status.json">Status</a>
-    <span>Hosted on Orchard</span>
-  </div>
-</footer>
+      <p class="link-line">see the notes people are sending in <a href="https://hackclub.slack.com/archives/C0CQAA62MSB" class="inline">#xmas-notes →</a></p>
+      <div class="foot foot-mobile">${footer}</div>
+    </section>
+    <section id="view-stat" class="view hidden"></section>
+  </main>
+  <aside class="side">
+    <nav class="tabs tabs-side" aria-label="Stats">${links('side')}</nav>
+    <div class="foot">${footer}</div>
+  </aside>
+</div>
 <script src="/site/public.js"></script>
 </body>
 </html>`
@@ -1016,43 +912,34 @@ function renderLoginPage(): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Admin sign in · Christmas Notes</title>
+<title>admin login · christmas notes</title>
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
-<link rel="stylesheet" href="/site/styles.css">
+<link rel="stylesheet" href="/site/simple.css">
 </head>
-<body class="site auth-body">
-<header class="topbar">
-  <a class="brand" href="/"><img src="/site/emoji/xmas-notes.png" alt="" class="brand-emoji"><span>Christmas Notes</span></a>
-  <div class="topbar-actions">
-    <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme"><span id="theme-icon">◐</span></button>
-    <a class="btn btn-secondary btn-sm" href="/">Back to stats</a>
-  </div>
-</header>
-<main class="auth-wrap">
-  <div class="card auth-card">
-    <img src="/site/emoji/bust_in_silhouette.png" alt="" class="auth-emoji">
-    <div class="eyebrow">Admins only</div>
-    <h1>Admin sign in</h1>
-    <p class="muted">Enter your Slack member ID or name. The xmas notes bot will DM you a one-time code, then you'll be signed in on this browser.</p>
-    <form id="login-start-form" class="form-stack" autocomplete="off">
-      <label class="field">
-        <span>Slack member ID or name</span>
-        <input class="input" id="login-identity" name="identity" placeholder="U0AEYDUCLKF or Jacob Navaratne" required>
-        <small class="hint">In Slack: click your profile → ••• → Copy member ID.</small>
-      </label>
-      <button class="btn btn-primary btn-block" id="login-start-btn" type="submit">Send code in Slack</button>
-    </form>
-    <form id="login-verify-form" class="form-stack hidden" autocomplete="off">
-      <div class="banner banner-info" id="login-sent">If that's an admin account, a code is in your Slack DMs now.</div>
-      <label class="field">
-        <span>6-digit code</span>
-        <input class="input code-input" id="login-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required>
-      </label>
-      <button class="btn btn-primary btn-block" id="login-verify-btn" type="submit">Sign in</button>
-      <button class="btn btn-ghost btn-block" id="login-back-btn" type="button">Use a different account</button>
-    </form>
-    <div class="form-error hidden" id="login-error" role="alert"></div>
-  </div>
+<body class="login-page">
+<main class="login-main">
+  <a class="back" href="/">← home</a>
+  <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
+  <h1>admin login</h1>
+  <p class="subtitle">only admins. we'll DM you a 6-digit code from the xmas notes bot.</p>
+  <form id="login-start-form" class="login-form" autocomplete="off">
+    <label class="field">
+      <span>Slack member ID or name</span>
+      <input class="input" id="login-identity" name="identity" placeholder="U0AEYDUCLKF or Jacob Navaratne" required>
+      <small class="hint">In Slack: click your profile → ••• → Copy member ID.</small>
+    </label>
+    <button class="button" id="login-start-btn" type="submit">send code in Slack</button>
+  </form>
+  <form id="login-verify-form" class="login-form hidden" autocomplete="off">
+    <p class="sent" id="login-sent">if that's an admin account, a code is in your Slack DMs now.</p>
+    <label class="field">
+      <span>6-digit code</span>
+      <input class="input code" id="login-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required>
+    </label>
+    <button class="button" id="login-verify-btn" type="submit">sign in</button>
+    <button class="link-btn" id="login-back-btn" type="button">use a different account</button>
+  </form>
+  <p class="error hidden" id="login-error" role="alert"></p>
 </main>
 <script src="/site/public.js"></script>
 </body>

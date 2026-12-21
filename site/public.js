@@ -1,39 +1,10 @@
-// Public homepage stats + login page interactions.
+// Public site: simple tabbed stats + admin login forms.
 (function () {
-  const root = document.documentElement
-  const saved = localStorage.getItem('xmas-theme')
-  if (saved === 'light' || saved === 'dark') root.dataset.theme = saved
-  const toggle = document.getElementById('theme-toggle')
-  const icon = document.getElementById('theme-icon')
-  function darkNow() {
-    const theme = root.dataset.theme
-    if (theme === 'dark') return true
-    if (theme === 'light') return false
-    return window.matchMedia('(prefers-color-scheme: dark)').matches
-  }
-  function paintIcon() {
-    if (icon) icon.textContent = darkNow() ? '☀' : '☾'
-  }
-  paintIcon()
-  if (toggle) {
-    toggle.addEventListener('click', () => {
-      const next = darkNow() ? 'light' : 'dark'
-      root.dataset.theme = next
-      localStorage.setItem('xmas-theme', next)
-      paintIcon()
-    })
-  }
-
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
   }
   function num(n) {
     return new Intl.NumberFormat('en-GB').format(Number(n || 0))
-  }
-  function fmtDay(iso) {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return '—'
-    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
   }
   function fmtDateTime(iso) {
     const d = new Date(iso)
@@ -50,76 +21,136 @@
     return Math.floor(h / 24) + 'd ' + (h % 24) + 'h'
   }
 
-  // --- homepage stats ---
-  const hasStats = document.getElementById('m-total')
-  if (hasStats) {
-    const set = (id, v) => {
-      const el = document.getElementById(id)
-      if (el) el.textContent = v
+  // --- copy buttons ---
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-copy]') : null
+    if (!btn) return
+    const text = btn.getAttribute('data-copy') || ''
+    const done = () => {
+      btn.classList.add('copied')
+      setTimeout(() => btn.classList.remove('copied'), 1400)
     }
-    function renderStats(data) {
-      set('m-total', num(data.total))
-      set('m-approved', num(data.approved))
-      set('m-delivered', num(data.delivered))
-      set('m-recipients', num(data.recipients))
-      set('m-people-sub', num(data.senders) + ' senders · ' + num(data.recipients) + ' recipients')
-      const phase = data.schedule && data.schedule.phase
-      const row = document.getElementById('phase-row')
-      const phaseText = document.getElementById('phase-text')
-      const close = data.schedule && data.schedule.submissionsClose
-      if (phaseText) {
-        if (phase === 'paused') phaseText.textContent = 'Submissions are paused for a moment.'
-        else if (phase === 'upcoming') phaseText.textContent = 'Submissions open ' + fmtDateTime(data.schedule.submissionsOpen)
-        else if (phase === 'closed') phaseText.textContent = 'Submissions are closed — notes are being checked and delivered.'
-        else phaseText.textContent = 'Submissions are open' + (close ? ' until ' + fmtDateTime(close) : '') + '.'
-      }
-      if (row) {
-        const dot = row.querySelector('.dot')
-        if (dot) dot.className = 'dot ' + (phase === 'closed' || phase === 'paused' ? 'dot-off' : 'dot-live')
-      }
-      const daily = data.daily || []
-      const max = Math.max(1, ...daily.map((d) => d.n))
-      const chart = document.getElementById('daily-chart')
-      if (chart) {
-        chart.innerHTML = daily
-          .map((d) => {
-            const pct = Math.max(3, Math.round((d.n / max) * 100))
-            const date = new Date(d.day + 'T00:00:00Z')
-            const label = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
-            return `<div class="bar-col" title="${esc(label)}: ${d.n} notes"><span class="bar-count">${d.n || ''}</span><div class="bar-track"><div class="bar" style="height:${pct}%"></div></div><span class="bar-label">${esc(label)}</span></div>`
-          })
-          .join('')
-      }
-      if (data.schedule) {
-        set('tl-open', fmtDateTime(data.schedule.submissionsOpen))
-        set('tl-close', fmtDateTime(data.schedule.submissionsClose))
-        set('tl-review', fmtDateTime(data.schedule.reviewClose))
-      }
-      set('stats-updated', 'Updated ' + fmtDateTime(data.generatedAt))
-      if (data.orchard) {
-        const o = data.orchard
-        set('orchard-status', o.status)
-        set('orchard-build', o.buildTag + ' · ' + o.node)
-        set('or-mem', o.memoryMB + ' / ' + o.memoryLimitMB + ' MB')
-        set('or-mem-sub', o.memoryPct + '% of limit')
-        set('or-cpu', o.cpuPct + '%')
-        set('or-db', o.dbSizeMB + ' MB')
-        set('or-db-sub', o.dbLatencyMs + ' ms query')
-        set('or-uptime', fmtUptime(o.uptimeSeconds))
-        set('or-pod', o.pod)
-      }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => {})
     }
-    async function load() {
-      try {
-        const res = await fetch('/api/public/stats', { cache: 'no-store' })
-        if (!res.ok) throw new Error('http ' + res.status)
-        renderStats(await res.json())
-      } catch (err) {
-        set('phase-text', 'Stats are having a nap. Try refreshing in a moment.')
-      }
+  })
+
+  // --- public tabs ---
+  const viewHome = document.getElementById('view-home')
+  const viewStat = document.getElementById('view-stat')
+  const TAB_IDS = ['home', 'notes', 'approved', 'delivered', 'people', 'daily', 'schedule', 'orchard']
+  let stats = null
+  let loading = false
+
+  function row(k, v) {
+    return `<div class="row"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`
+  }
+  function statBig(kicker, value, note) {
+    return `<p class="kicker">${esc(kicker)}</p><div class="stat-number">${esc(value)}</div>${note ? `<p class="stat-note">${esc(note)}</p>` : ''}`
+  }
+  function renderStat(id) {
+    if (!stats) return '<p class="loading">loading…</p>'
+    const d = stats
+    if (id === 'notes') return statBig('notes written', num(d.total), `${num(d.senders)} people have written one.`)
+    if (id === 'approved') return statBig('approved', num(d.approved), 'checked and ready for Christmas Day.')
+    if (id === 'delivered') return statBig('delivered', num(d.delivered), 'arrived at local midnight on 25 December.')
+    if (id === 'people') return statBig('people getting notes', num(d.recipients), `written by ${num(d.senders)} people so far.`)
+    if (id === 'daily') {
+      const daily = d.daily || []
+      const max = Math.max(1, ...daily.map((x) => x.n))
+      const rows = daily
+        .map((x) => {
+          const date = new Date(x.day + 'T00:00:00Z')
+          const label = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+          const pct = Math.max(2, Math.round((x.n / max) * 100))
+          return `<div class="daily-row"><span class="daily-day">${esc(label)}</span><div class="daily-track"><div class="daily-bar" style="width:${pct}%"></div></div><span class="daily-count">${num(x.n)}</span></div>`
+        })
+        .join('')
+      return `<p class="kicker">notes written per day</p><div class="daily">${rows}</div>`
     }
-    load()
-    setInterval(load, 60000)
+    if (id === 'schedule') {
+      const s = d.schedule || {}
+      const phaseText =
+        s.phase === 'paused'
+          ? 'submissions are paused for a moment.'
+          : s.phase === 'upcoming'
+            ? 'submissions are not open yet.'
+            : s.phase === 'closed'
+              ? 'submissions are closed. notes are being checked and delivered.'
+              : 'submissions are open.'
+      return `<p class="kicker">schedule</p><p class="stat-note">${esc(phaseText)}</p><div class="rows">${[
+        row('submissions open', fmtDateTime(s.submissionsOpen)),
+        row('submissions close', fmtDateTime(s.submissionsClose)),
+        row('review closes', fmtDateTime(s.reviewClose)),
+        row('notes arrive', '25 Dec · local midnight'),
+      ].join('')}</div>`
+    }
+    if (id === 'orchard') {
+      const o = d.orchard || {}
+      return `<p class="kicker">orchard stats</p><div class="rows">${[
+        row('status', o.status || '—'),
+        row('deployment', o.deployment || 'xmas-notes'),
+        row('build', o.buildTag || '—'),
+        row('memory', `${o.memoryMB ?? '—'} / ${o.memoryLimitMB ?? '—'} MB`),
+        row('cpu', `${o.cpuPct ?? '—'}%`),
+        row('postgres', `${o.dbSizeMB ?? '—'} MB`),
+        row('db query', `${o.dbLatencyMs ?? '—'} ms`),
+        row('uptime', fmtUptime(o.uptimeSeconds)),
+      ].join('')}</div>`
+    }
+    return ''
+  }
+
+  function activeTab() {
+    const id = (location.hash || '#home').slice(1)
+    return TAB_IDS.includes(id) ? id : 'home'
+  }
+
+  function paint() {
+    const id = activeTab()
+    document.querySelectorAll('[data-tab]').forEach((a) => {
+      const on = a.getAttribute('data-tab') === id
+      a.classList.toggle('active', on)
+      if (on) a.setAttribute('aria-current', 'page')
+      else a.removeAttribute('aria-current')
+    })
+    if (viewHome && viewStat) {
+      viewHome.classList.toggle('hidden', id !== 'home')
+      viewStat.classList.toggle('hidden', id === 'home')
+      if (id !== 'home') viewStat.innerHTML = renderStat(id)
+    }
+  }
+
+  async function loadStats(force) {
+    if (!viewStat) return
+    if (loading) return
+    if (stats && !force) {
+      if (activeTab() !== 'home') viewStat.innerHTML = renderStat(activeTab())
+      return
+    }
+    loading = true
+    if (activeTab() !== 'home' && !stats) viewStat.innerHTML = '<p class="loading">loading…</p>'
+    try {
+      const res = await fetch('/api/public/stats', { cache: 'no-store' })
+      if (!res.ok) throw new Error('http ' + res.status)
+      stats = await res.json()
+      if (activeTab() !== 'home') viewStat.innerHTML = renderStat(activeTab())
+    } catch (err) {
+      if (activeTab() !== 'home') viewStat.innerHTML = '<p class="loading">could not load stats right now.</p>'
+    } finally {
+      loading = false
+    }
+  }
+
+  if (viewHome && viewStat) {
+    paint()
+    loadStats()
+    window.addEventListener('hashchange', () => {
+      paint()
+      if (activeTab() !== 'home') loadStats()
+      window.scrollTo(0, 0)
+    })
+    setInterval(() => loadStats(true), 60000)
   }
 
   // --- login page ---
@@ -142,7 +173,7 @@
       if (!identity) return
       const btn = document.getElementById('login-start-btn')
       btn.disabled = true
-      btn.textContent = 'Sending…'
+      btn.textContent = 'sending…'
       try {
         const res = await fetch('/api/auth/start', {
           method: 'POST',
@@ -154,20 +185,20 @@
         verifyForm.classList.remove('hidden')
         document.getElementById('login-code').focus()
       } catch (err) {
-        showError('Could not send a code just now. Try again in a moment.')
+        showError('could not send a code just now. try again in a moment.')
       } finally {
         btn.disabled = false
-        btn.textContent = 'Send code in Slack'
+        btn.textContent = 'send code in Slack'
       }
     })
     verifyForm.addEventListener('submit', async (e) => {
       e.preventDefault()
       clearError()
       const code = document.getElementById('login-code').value.trim()
-      if (!/^\d{6}$/.test(code)) return showError('Enter the 6-digit code from Slack.')
+      if (!/^\d{6}$/.test(code)) return showError('enter the 6-digit code from Slack.')
       const btn = document.getElementById('login-verify-btn')
       btn.disabled = true
-      btn.textContent = 'Checking…'
+      btn.textContent = 'checking…'
       try {
         const res = await fetch('/api/auth/verify', {
           method: 'POST',
@@ -175,12 +206,12 @@
           body: JSON.stringify({ identity, code }),
         })
         const data = await res.json().catch(() => ({}))
-        if (!res.ok || !data.ok) throw new Error(data.error || 'That code did not work.')
+        if (!res.ok || !data.ok) throw new Error(data.error || 'that code did not work.')
         window.location.href = '/admin'
       } catch (err) {
-        showError(err.message || 'That code did not work.')
+        showError(err.message || 'that code did not work.')
         btn.disabled = false
-        btn.textContent = 'Sign in'
+        btn.textContent = 'sign in'
       }
     })
     document.getElementById('login-back-btn').addEventListener('click', () => {
