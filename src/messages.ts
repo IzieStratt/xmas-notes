@@ -531,7 +531,7 @@ const DRAFTS = {
 
   // --- heartbeat in the review channel after every deploy ---
   botUp:
-    'deployed {build} at {when} UTC · queue then: {pending} waiting, {approved} approved, {sent} sent.',
+    'im on Orchard ({build}) at {when} UTC · queue then: {pending} waiting, {approved} approved, {sent} sent.',
 
   // --- admin roles modal ---
   rolesModalTitle: 'Reviewers and admins',
