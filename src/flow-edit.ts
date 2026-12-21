@@ -156,26 +156,22 @@ export async function submitEdit(
   return {}
 }
 
-// Take the buttons off every card that shows the old text. The channel card
-// stays as a record of what was there; a redacted status line is simply
-// removed, the new pass posts its own. Best effort: a card that cannot be
-// changed is deleted, and one that survives both is still refused when
-// clicked, because its buttons carry the old text's tag.
+// Remove every card that shows the old text: the new pass posts its own, and
+// the old words have no business staying in front of reviewers. Best effort:
+// a card Slack will not delete is rewritten without buttons instead, and one
+// that survives both is still refused when clicked, because its buttons
+// carry the old text's tag.
 async function retireCards(env: Env, old: Note, copies: ReviewDm[]): Promise<void> {
-  const blocks = editedCard(old, await cardInfoFor(env, old))
   const retire = async (channel: string, ts: string) => {
     try {
-      await updateMessage(env, channel, ts, { text: M.cardEdited, blocks })
+      await deleteMessage(env, channel, ts)
     } catch (err) {
-      console.error('edited card update failed', String(err))
-      await deleteMessage(env, channel, ts).catch(() => {})
+      console.error('edited card delete failed', String(err))
+      const blocks = editedCard(old, await cardInfoFor(env, old))
+      await updateMessage(env, channel, ts, { text: M.cardEdited, blocks }).catch(() => {})
     }
   }
-  if (old.review_ts) {
-    const channel = old.review_channel ?? env.REVIEW_CHANNEL_ID
-    if (old.review_redacted === 1) await deleteMessage(env, channel, old.review_ts).catch(() => {})
-    else await retire(channel, old.review_ts)
-  }
+  if (old.review_ts) await retire(old.review_channel ?? env.REVIEW_CHANNEL_ID, old.review_ts)
   for (const copy of copies) await retire(copy.channel, copy.ts)
 }
 
