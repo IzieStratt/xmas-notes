@@ -44,6 +44,7 @@ import { canReview } from './roles'
 import { allSettings, isOn, parseAllowList } from './settings'
 import { openDm, postEphemeral, postMessage, updateMessage, updateView } from './slack'
 import { republishHome, submissionsGate } from './home'
+import { userDisplayMrkdwn } from './users'
 
 export { listBulkGroupNotes }
 
@@ -864,6 +865,19 @@ export async function runAiToManual(env: Env, actorId: string, noteId: number): 
   await editCard(env, fresh, pendingCard(fresh, await cardInfoFor(env, fresh))).catch((err) =>
     console.error('ai return card failed', String(err))
   )
+  try {
+    const senderPerson = await getPerson(env.DB, fresh.sender_id)
+    if (senderPerson && !senderPerson.opted_out) {
+      const dm = await openDm(env, fresh.sender_id)
+      const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
+      await postMessage(env, {
+        channel: dm,
+        text: fmt(M.aiReturnedSender, { recipient: recipientName }),
+      })
+    }
+  } catch (err) {
+    console.error('ai return sender dm failed', String(err))
+  }
   await refreshDigest(env)
   await republishHome(env, fresh.sender_id)
 }

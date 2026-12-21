@@ -1,7 +1,7 @@
 // Flow: send a note. Modal, validation (one copy per failure), insert,
 // the "on its way" DM with its stored ts, then the review card.
 
-import { pendingCard } from './cards'
+import { approvedCard, pendingCard, rejectedCard } from './cards'
 import type { Env } from './config'
 import { logDebug } from './debug'
 import { demoLog, demoState, inDemo, virtualNow } from './demo'
@@ -20,6 +20,7 @@ import {
   type Block,
 } from './blocks'
 import { M, fmt } from './messages'
+import { reviewBody } from './ai'
 import { richTextInputValue } from './richtext'
 import {
   addReviewDm,
@@ -29,8 +30,10 @@ import {
   countRecipientTotal,
   getNote,
   insertNote,
+  rejectNote,
   setReviewRedacted,
   clearRequestedReviewer,
+  setNoteAi,
   setRequestedReviewer,
   setReviewTs,
   setSendAt,
@@ -53,6 +56,7 @@ import {
   saveImageForNote,
 } from './images'
 import { isPhantomReview, sendPhantomExplainer } from './phantom'
+import { postFeedNote } from './feed'
 import { resolveRecipient, userDisplayMrkdwn } from './users'
 
 export const BODY_MAX = 2000
@@ -554,7 +558,41 @@ async function postDemoApproval(
   await republishHome(env, senderId)
 }
 
-async function postToReview(env: Env, noteId: number): Promise<void> {
+function cardForNoteStatus(note: Note, info: { n: number; cap: number; recipientName: string; images: string[] }): Block[] {
+  switch (note.status) {
+    case 'approved':
+      return approvedCard(note, info)
+    case 'rejected':
+      return rejectedCard(note, info)
+    default:
+      return pendingCard(note, info)
+  }
+}
+
+export async function postToReview(env: Env, noteId: number): Promise<void> {
+  const initial = await getNote(env.DB, noteId)
+  if (!initial) return
+
+  // AI first pass. Any failure returns null and the note just takes the
+  // normal human review path below.
+  const verdict = await reviewBody(env, initial.body)
+  if (verdict) {
+    await setNoteAi(env.DB, initial.id, {
+      score: verdict.score,
+      note: verdict.note,
+      decision: verdict.decision,
+      model: verdict.model,
+    }).catch((err) => console.error('save ai verdict failed', String(err)))
+    if (verdict.decision === 'approved') {
+      await finishAiApproved(env, noteId)
+      return
+    }
+    if (verdict.decision === 'rejected') {
+      await finishAiRejected(env, noteId, verdict.note)
+      return
+    }
+  }
+
   const note = await getNote(env.DB, noteId)
   if (!note) return
   const recipientName = await userDisplayMrkdwn(env, note.recipient_id)
@@ -577,12 +615,68 @@ async function postToReview(env: Env, noteId: number): Promise<void> {
   await republishHome(env, note.sender_id)
 }
 
+// AI said 1-4: approve straight away, tell the sender, add the public feed
+// line and put the AI verdict card in the review channel so a human can
+// return it to manual review if they disagree.
+async function finishAiApproved(env: Env, noteId: number): Promise<void> {
+  if (!(await approveNote(env.DB, noteId, 'ai'))) return
+  await clearRequestedReviewer(env.DB, noteId).catch(() => {})
+  const fresh = await getNote(env.DB, noteId)
+  if (!fresh) return
+  const senderPerson = await getPerson(env.DB, fresh.sender_id)
+  if (senderPerson && !senderPerson.opted_out) {
+    try {
+      const dmChannel = await openDm(env, fresh.sender_id)
+      const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
+      await postMessage(env, {
+        channel: dmChannel,
+        text: fmt(M.senderApproved, { recipient: recipientName }),
+      })
+    } catch (err) {
+      console.error('ai approved dm failed', String(err))
+    }
+  }
+  await postCardToReview(env, fresh).catch((err) => console.error('ai approved card failed', String(err)))
+  await postFeedNote(env, fresh).catch((err) => console.error('ai approved feed failed', String(err)))
+  await refreshDigest(env)
+  await republishHome(env, fresh.sender_id)
+}
+
+// AI said 9-10: reject immediately, remove any images, tell the sender, and
+// put the rejected AI card in review so a human can return it to manual.
+async function finishAiRejected(env: Env, noteId: number, shortReason: string): Promise<void> {
+  const reason = `AI: ${shortReason}`.slice(0, 240)
+  if (!(await rejectNote(env.DB, noteId, { by: 'ai', reason, detail: null, pendingOnly: true }))) return
+  await clearRequestedReviewer(env.DB, noteId).catch(() => {})
+  await deleteImagesForNotes(env, [noteId]).catch((err) =>
+    console.error('ai rejected image cleanup failed', String(err))
+  )
+  const fresh = await getNote(env.DB, noteId)
+  if (!fresh) return
+  const senderPerson = await getPerson(env.DB, fresh.sender_id)
+  if (senderPerson && !senderPerson.opted_out) {
+    try {
+      const dmChannel = await openDm(env, fresh.sender_id)
+      const recipientName = await userDisplayMrkdwn(env, fresh.recipient_id)
+      await postMessage(env, {
+        channel: dmChannel,
+        text: fmt(M.senderRejected, { recipient: recipientName, reason }),
+      })
+    } catch (err) {
+      console.error('ai rejected dm failed', String(err))
+    }
+  }
+  await postCardToReview(env, fresh).catch((err) => console.error('ai rejected card failed', String(err)))
+  await refreshDigest(env)
+  await republishHome(env, fresh.sender_id)
+}
+
 // A note for someone who can review would spoil itself in the channel, and
 // they could approve their own surprise. Their copy goes to the other
 // reviewers by DM; the channel keeps a redacted line that tracks the status.
 async function postReviewByDm(env: Env, note: Note): Promise<void> {
   const info = await cardInfoFor(env, note)
-  const blocks = pendingCard(note, info)
+  const blocks = cardForNoteStatus(note, info)
   const text = fmt(M.reviewNoteLine, {
     n: info.n,
     cap: info.cap,
@@ -656,7 +750,7 @@ async function postToRequestedReviewer(env: Env, note: Note): Promise<boolean> {
   if (!(await reviewsNotes(env, reviewerId).catch(() => false))) return false
 
   const info = await cardInfoFor(env, note)
-  const blocks = pendingCard(note, info)
+  const blocks = cardForNoteStatus(note, info)
   const text = fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName })
 
   let dm: string
@@ -714,7 +808,7 @@ export async function postCardToReview(env: Env, note: Note): Promise<void> {
   }
 
   const info = await cardInfoFor(env, note)
-  const blocks = pendingCard(note, info)
+  const blocks = cardForNoteStatus(note, info)
   const cardTs = await postMessage(env, {
     channel: env.REVIEW_CHANNEL_ID,
     text: fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName }),

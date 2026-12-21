@@ -1,0 +1,172 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import fs from 'node:fs'
+import path from 'node:path'
+import { decisionForScore, parseAiResponse, reviewBody } from '../src/ai'
+import { postToReview } from '../src/flow-send'
+import { insertNote, getNote } from '../src/notes'
+import { clearReviewerCache } from '../src/roles'
+import { clearSettingsCache } from '../src/settings'
+
+const SENDER = 'USENDER001'
+const RECIPIENT = 'URECIP001'
+const REVIEWER = 'UREVIEW001'
+const OWNER = 'UOWNER0001'
+
+function d1Shim(sqlite: Database): any {
+  const make = (sql: string, params: unknown[] = []): any => ({
+    bind(...p: unknown[]) {
+      return make(sql, p)
+    },
+    async all() {
+      return { results: sqlite.query(sql).all(...(params as any[])) }
+    },
+    async first() {
+      return sqlite.query(sql).get(...(params as any[])) ?? null
+    },
+    async run() {
+      const r = sqlite.query(sql).run(...(params as any[])) as any
+      return { meta: { changes: r?.changes ?? 0, last_row_id: Number(r?.lastInsertRowid ?? 0) } }
+    },
+  })
+  return {
+    prepare: (sql: string) => make(sql),
+    async batch(stmts: any[]) {
+      const out = []
+      for (const s of stmts) out.push(await s.run())
+      return out
+    },
+  }
+}
+
+let realFetch: typeof fetch
+beforeEach(() => {
+  realFetch = globalThis.fetch
+  clearSettingsCache()
+  clearReviewerCache()
+})
+afterEach(() => {
+  globalThis.fetch = realFetch
+  clearSettingsCache()
+  clearReviewerCache()
+})
+
+describe('AI verdict parsing', () => {
+  test('thresholds: <=4 approve, 5-8 flag, >=9 reject', () => {
+    const cfg = { autoApproveMax: 4, autoRejectMin: 9 }
+    expect(decisionForScore(1, cfg)).toBe('approved')
+    expect(decisionForScore(4, cfg)).toBe('approved')
+    expect(decisionForScore(5, cfg)).toBe('flagged')
+    expect(decisionForScore(8, cfg)).toBe('flagged')
+    expect(decisionForScore(9, cfg)).toBe('rejected')
+    expect(decisionForScore(10, cfg)).toBe('rejected')
+  })
+
+  test('parses bare and fenced JSON with clamped score', () => {
+    const cfg = { autoApproveMax: 4, autoRejectMin: 9 }
+    const a = parseAiResponse('{"badness": 3, "reason": "kind and cheerful"}', 'm', cfg)
+    expect(a).toMatchObject({ score: 3, decision: 'approved', note: 'kind and cheerful', model: 'm' })
+    const b = parseAiResponse('```json\n{"score": 12, "reason": "threat"}\n```', 'm', cfg)
+    expect(b).toMatchObject({ score: 10, decision: 'rejected', note: 'threat' })
+    const c = parseAiResponse('{"badness": 6, "review_note": "mildly rude, human should decide"}', 'm', cfg)
+    expect(c?.decision).toBe('flagged')
+    expect(c?.note).toBe('mildly rude, human should decide')
+    expect(parseAiResponse('not json', 'm', cfg)).toBeNull()
+  })
+})
+
+describe('reviewBody', () => {
+  test('without an API key it skips cleanly', async () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    const env = { DB: d1Shim(sqlite) } as any
+    expect(await reviewBody(env, 'merry christmas')).toBeNull()
+  })
+})
+
+function setup(aiContent: string) {
+  const sqlite = new Database(':memory:')
+  const dir = path.join(import.meta.dir, '..', 'migrations')
+  for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+    sqlite.exec(fs.readFileSync(path.join(dir, file), 'utf8'))
+  }
+  const calls: { method: string; body: any; url: string }[] = []
+  let ts = 100
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input)
+    if (url.includes('ai.hackclub.com')) {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      calls.push({ method: 'ai', body, url })
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: aiContent } }], model: body.model }),
+        { status: 200 }
+      )
+    }
+    const method = url.split('/api/')[1]?.split('?')[0] ?? url
+    const body = init?.body ? JSON.parse(String(init.body)) : Object.fromEntries(new URL(url).searchParams)
+    calls.push({ method, body, url })
+    let data: any = { ok: true }
+    if (method === 'conversations.members') data = { ok: true, members: [REVIEWER], response_metadata: { next_cursor: '' } }
+    else if (method === 'users.info') data = { ok: true, user: { id: body.user, name: body.user, profile: {}, tz: 'UTC' } }
+    else if (method === 'conversations.open') data = { ok: true, channel: { id: `D-${(body.users ?? [body.user])[0]}` } }
+    else if (method === 'chat.postMessage' || method === 'chat.update') { ts++; data = { ok: true, ts: String(ts) } }
+    return new Response(JSON.stringify(data), { status: 200 })
+  }) as any
+  const env = {
+    DB: d1Shim(sqlite),
+    OWNER_ID: OWNER,
+    SLACK_BOT_TOKEN: 'x',
+    SLACK_SIGNING_SECRET: 's',
+    REVIEW_CHANNEL_ID: 'C_REV',
+    HELP_CHANNEL_ID: 'C_HELP',
+    DEMO_CHANNEL_ID: 'C_DEMO',
+    HACKCLUB_AI_API_KEY: 'sk-test',
+  } as any
+  return { sqlite, env, calls }
+}
+
+describe('AI first pass on a single note', () => {
+  test('1-4 auto-approves and posts an approved card with a return button', async () => {
+    const { env, calls } = setup('{"badness": 2, "reason": "lovely festive note"}')
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'merry christmas!', anonymous: false })
+    await postToReview(env, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('approved')
+    expect(note?.reviewed_by).toBe('ai')
+    expect(note?.ai_score).toBe(2)
+    expect(note?.ai_decision).toBe('approved')
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const reviewCard = posts.find((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('ai_to_manual'))
+    expect(reviewCard).toBeTruthy()
+    expect(JSON.stringify(reviewCard.blocks)).toContain('AI review')
+    expect(posts.some((b) => b.channel === 'C_HELP')).toBe(true)
+  })
+
+  test('5-8 leaves it pending with the AI note for a human reviewer', async () => {
+    const { env, calls } = setup('{"badness": 7, "reason": "mildly rude", "review_note": "maybe a bit mean, human should decide"}')
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'hmm', anonymous: false })
+    await postToReview(env, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('pending')
+    expect(note?.ai_score).toBe(7)
+    expect(note?.ai_decision).toBe('flagged')
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const reviewCard = posts.find((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('review_approve'))
+    expect(JSON.stringify(reviewCard.blocks)).toContain('maybe a bit mean')
+    expect(JSON.stringify(reviewCard.blocks)).toContain('needs a human reviewer')
+  })
+
+  test('9-10 auto-rejects with a short AI reason and a return button', async () => {
+    const { env, calls } = setup('{"badness": 10, "reason": "explicit threat of violence"}')
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'bad', anonymous: false })
+    await postToReview(env, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('rejected')
+    expect(note?.reviewed_by).toBe('ai')
+    expect(note?.reject_reason).toBe('AI: explicit threat of violence')
+    expect(note?.ai_decision).toBe('rejected')
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const reviewCard = posts.find((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('ai_to_manual'))
+    expect(JSON.stringify(reviewCard.blocks)).toContain('auto-rejected')
+  })
+})

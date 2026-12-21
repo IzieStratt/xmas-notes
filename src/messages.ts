@@ -83,6 +83,7 @@ const DRAFTS = {
   aiFlaggedCard: ':robot_face: *AI review* — badness {score}/10 · needs a human reviewer\n*Note for the reviewer:* {note}',
   aiAutoRejectedCard: ':robot_face: *AI review* — badness {score}/10 · auto-rejected\n_{note}_\nThis note was rejected by an AI, not a human. If you think that is wrong, return it to manual review.',
   aiReturnedCard: ':robot_face: *AI review* — badness {score}/10\nAn AI made the first decision; it was sent back for manual human review.',
+  aiReturnedSender: 'An AI first-pass decision was returned to manual review. A human will take another look at your note to {recipient}.',
   aiReturnButton: 'Return to manual review',
   bulkRejectModalTitle: 'Reject bulk note',
   bulkAiExplain: 'This decision was made by an AI, not a human. If you think it is wrong, use Return to manual review.',

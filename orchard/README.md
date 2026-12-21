@@ -54,7 +54,7 @@ Required for a working deployment:
 
 Optional / same as the Worker (`src/index.ts` defaults are used if absent):
 
-- `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `HACKCLUB_CDN_KEY`
+- `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `HACKCLUB_CDN_KEY`, `HACKCLUB_AI_API_KEY` (AI review)
 - `OWNER_ID`, `REVIEW_CHANNEL_ID`, `HELP_CHANNEL_ID`, `DEMO_CHANNEL_ID`
 - `PORT` (default 3000), `BUILD_TAG`
 

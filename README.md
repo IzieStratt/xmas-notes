@@ -60,6 +60,13 @@ As you can also see in the screenshots, there is an image of a message in the pu
 - Updating: push to `main`, then rebuild/redeploy the Orchard deployment (it builds the root `Dockerfile`). `BUILD_TAG` is posted once in the review channel on the next cron run.
 - Logs: Orchard deployment logs and job run logs.
 
+### AI first-pass review
+
+- Every new note is scored by Hack Club AI (`https://ai.hackclub.com`, OpenAI-compatible endpoint) using `mistralai/mistral-nemo` (cheapest model that returned reliable JSON — about $0.000003 per note; the `:free` models are $0 but rate-limited, and the cheaper `inclusionai/ling-3.0-flash` burned its budget on reasoning and returned no content).
+- Badness 1–10: **1–4 auto-approves** (sender DM + feed + AI card), **5–8 posts the AI note for a human reviewer** and waits, **9–10 auto-rejects** with a short reason (sender DM + AI card). Every AI card explains that a model decided and has a **Return to manual review** button if a human disagrees.
+- Bulk groups share one AI score for their common body, and can be approved / rejected / returned to manual together in one click.
+- Requires the `HACKCLUB_AI_API_KEY` secret on Orchard (attached via Orchard env vars). Disable or tweak thresholds/model in Admin → Settings (website) or set `ai_review_enabled=0`.
+
 ### Website
 
 - Public stats + admin sign-in at `https://xmas.apps.willkitch.me/` (custom domain `https://xmas.dino.icu/` once DNS is merged — CNAME to `orchard.willkitch.me`).
