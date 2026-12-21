@@ -251,7 +251,7 @@ export async function submitReject(
   return {}
 }
 
-async function runReject(
+export async function runReject(
   env: Env,
   actorId: string,
   noteId: number,
@@ -352,7 +352,7 @@ export async function submitRetract(
   return {}
 }
 
-async function runRetract(env: Env, actorId: string, noteId: number, reason: string): Promise<void> {
+export async function runRetract(env: Env, actorId: string, noteId: number, reason: string): Promise<void> {
   if (!(await guardReviewer(env, actorId))) return
   const note = await getNote(env.DB, noteId)
   if (!note || note.status !== 'approved') return

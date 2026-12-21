@@ -14,6 +14,7 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist-orchard ./dist-orchard
+COPY site ./site
 ENV PORT=3000
 EXPOSE 3000
 CMD ["node", "dist-orchard/server.js"]

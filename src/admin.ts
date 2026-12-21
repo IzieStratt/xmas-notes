@@ -599,7 +599,7 @@ export async function submitAdminBans(
   return {}
 }
 
-async function runBan(env: Env, actorId: string, target: string, reason: string): Promise<void> {
+export async function runBan(env: Env, actorId: string, target: string, reason: string): Promise<void> {
   const { person } = await ensurePerson(env.DB, target)
   if (person.banned) return
 

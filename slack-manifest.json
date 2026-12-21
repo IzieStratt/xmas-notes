@@ -16,7 +16,7 @@
     "slash_commands": [
       {
         "command": "/send-note",
-        "url": "https://1cf832a46c-cad7fd.apps.willkitch.me/slack/commands",
+        "url": "https://xmas.apps.willkitch.me/slack/commands",
         "description": "Write a Christmas note for someone",
         "usage_hint": "[@user]",
         "should_escape": false
@@ -42,7 +42,7 @@
   },
   "settings": {
     "event_subscriptions": {
-      "request_url": "https://1cf832a46c-cad7fd.apps.willkitch.me/slack/events",
+      "request_url": "https://xmas.apps.willkitch.me/slack/events",
       "bot_events": [
         "app_home_opened",
         "message.im"
@@ -50,7 +50,7 @@
     },
     "interactivity": {
       "is_enabled": true,
-      "request_url": "https://1cf832a46c-cad7fd.apps.willkitch.me/slack/interactivity"
+      "request_url": "https://xmas.apps.willkitch.me/slack/interactivity"
     },
     "socket_mode_enabled": false
   }

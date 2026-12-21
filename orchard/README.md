@@ -65,7 +65,7 @@ secrets). With secrets unset the server still starts and answers health checks.
 ## Production deployment
 
 - Project: **xmas-notes** (slug `xmas-notes-orchard`)
-- Deployment: **xmas-notes** — `https://1cf832a46c-cad7fd.apps.willkitch.me/`
+- Deployment: **xmas-notes** — `https://xmas.apps.willkitch.me/`
   (root is behind Orchard ingress protection; `/status.json`, `/slack/events`,
   `/slack/interactivity`, `/slack/commands`, `/img` and `/bulk-template.csv`
   bypass it. Slack's Event Subscriptions URL is verified.)
@@ -81,6 +81,12 @@ secrets). With secrets unset the server still starts and answers health checks.
   The server applies `orchard/schema.ts` (`CREATE ... IF NOT EXISTS`) on boot.
 - Health: `GET /status.json` (shields.io endpoint), and `GET /` inside the
   deployment returns the bot health text (503 if Postgres is down).
+ - Website: public stats at `/`, admin sign-in at `/login` (Slack DM one-time
+  code, admin-only cookie session), dashboard at `/admin` (notes, bulk groups,
+  people, settings, activity, backups, Orchard stats). Static assets live in
+  `site/` (Allo font + cachet.hackclub.com emojis downloaded locally).
+  API: `/api/public/stats`, `/api/auth/start|verify|logout`, `/admin/api/*`.
+  Custom domain target: CNAME `xmas.dino.icu` -> `orchard.willkitch.me`.
 - Data migration (21 Dec 2026): D1 SQL dump → SQLite → gzipped NDJSON payload →
   imported inside the deployment pod with `orchard-import.cjs` (truncates the
   17 tables, inserts in batches, restores identity sequences, verifies counts).

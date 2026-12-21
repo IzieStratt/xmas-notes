@@ -3,8 +3,10 @@
 // unchanged on Orchard's container runtime.
 
 import http from 'node:http'
+import { Readable } from 'node:stream'
 import worker from '../src/index'
 import { createOrchardRuntime } from './env'
+import { handleSiteRequest } from './site'
 
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -48,14 +50,26 @@ async function main(): Promise<void> {
         headers,
         body: body && body.length > 0 ? body : undefined,
       })
-      const response = await worker.fetch(request, runtime.env, makeContext())
+      const response =
+        (await handleSiteRequest(request, runtime)) ?? (await worker.fetch(request, runtime.env, makeContext()))
       const outHeaders: Record<string, string> = {}
       response.headers.forEach((value, key) => {
         outHeaders[key] = value
       })
       res.writeHead(response.status, outHeaders)
-      const buf = Buffer.from(await response.arrayBuffer())
-      res.end(buf)
+      if (!response.body) {
+        res.end()
+        return
+      }
+      // Stream the response through so large downloads (backups) do not sit
+      // in memory twice. Small responses go through the same path.
+      const stream = Readable.fromWeb(response.body as unknown as never)
+      stream.on('error', (err) => {
+        console.error('response stream failed', String(err))
+        res.destroy()
+      })
+      res.on('close', () => stream.destroy())
+      stream.pipe(res)
     } catch (err) {
       console.error('http request failed', String(err))
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })

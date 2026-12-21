@@ -12,7 +12,7 @@ This a slack-contained bot used for sending optionally anon christmas notes to y
 [![Hackatime](https://hackatime.hackclub.com/api/v1/badge/U0AEYDUCLKF/xmas-notes)](https://hackatime.hackclub.com/api/v1/badge/U0AEYDUCLKF/xmas-notes)
 ![checks](https://github.com/JacobNavaratne/xmas-notes/actions/workflows/checks.yml/badge.svg)
 ![uptime](https://github.com/JacobNavaratne/xmas-notes/actions/workflows/uptime.yml/badge.svg)
-[![bot](https://img.shields.io/endpoint?url=https%3A%2F%2F1cf832a46c-cad7fd.apps.willkitch.me%2Fstatus.json)](https://1cf832a46c-cad7fd.apps.willkitch.me/status.json)
+[![bot](https://img.shields.io/endpoint?url=https%3A%2F%2Fxmas.apps.willkitch.me%2Fstatus.json)](https://xmas.apps.willkitch.me/status.json)
 ![last commit](https://img.shields.io/github/last-commit/JacobNavaratne/xmas-notes)
 ![built with OpenCode](https://img.shields.io/badge/built%20with-OpenCode-111111)
 
@@ -53,12 +53,18 @@ As you can also see in the screenshots, there is an image of a message in the pu
 ### Managing the Orchard deployment
 
 - Orchard project: **xmas-notes** (slug `xmas-notes-orchard`)
-- Deployment: **xmas-notes** — `https://1cf832a46c-cad7fd.apps.willkitch.me/` (root is behind the Orchard login wall; `/slack/*`, `/img/*`, `/status.json` and `/bulk-template.csv` bypass it)
+- Deployment: **xmas-notes** — `https://xmas.apps.willkitch.me/` (root is behind the Orchard login wall; `/slack/*`, `/img/*`, `/status.json` and `/bulk-template.csv` bypass it)
 - Database: Orchard Postgres **xmas-notes-db** (schema applied on boot from `orchard/schema.ts`; daily backup at ~03:20 UTC)
 - Cron job: **xmas-notes-cron** — `* * * * *`, `node dist-orchard/cron.js`, concurrency `forbid`. Pause/disable it to stop scheduled sends in an emergency.
 - Env vars: `DATABASE_URL` (Orchard-managed) plus secrets `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `HACKCLUB_CDN_KEY`; plain vars `OWNER_ID`, `REVIEW_CHANNEL_ID`, `HELP_CHANNEL_ID`, `DEMO_CHANNEL_ID`, `BUILD_TAG`.
 - Updating: push to `main`, then rebuild/redeploy the Orchard deployment (it builds the root `Dockerfile`). `BUILD_TAG` is posted once in the review channel on the next cron run.
 - Logs: Orchard deployment logs and job run logs.
+
+### Website
+
+- Public stats + admin sign-in at `https://xmas.apps.willkitch.me/` (custom domain `https://xmas.dino.icu/` once DNS is merged — CNAME to `orchard.willkitch.me`).
+- Admin sign-in uses the bot to DM a 6-digit code to an admin's Slack account, then sets an HttpOnly cookie. Admins get the dashboard at `/admin` with notes, bulk groups, people, settings, activity log, backups/downloads and Orchard runtime stats.
+- No Slack app changes are needed for website auth (it uses the existing bot token DM).
 
 ## Admin + Demo 
 
