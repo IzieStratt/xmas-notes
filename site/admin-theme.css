@@ -154,6 +154,9 @@
 
 /* Mobile admin: keep the nav, account actions and modal usable at phone widths. */
 @media (max-width: 860px) {
+  .sidebar { padding: 8px 10px; gap: 6px 10px; }
+  .side-nav { flex-wrap: wrap; overflow-x: visible; gap: 4px; padding-bottom: 0; }
+  .nav-item { flex: 0 1 auto; height: 36px; padding: 0 11px; }
   .sidebar-foot { flex-direction: column; align-items: flex-end; gap: 4px; }
   .sidebar-foot .btn { height: 28px; }
   .admin-credit { text-align: right; font-size: 10px; max-width: 21ch; }

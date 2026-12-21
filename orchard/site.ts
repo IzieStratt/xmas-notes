@@ -799,6 +799,18 @@ function sitePath(...parts: string[]): string {
   return path.join(process.cwd(), 'site', ...parts)
 }
 
+// Static assets are cached by the browser, so the page URLs carry a version
+// derived from the file's mtime. Phones pick up CSS/JS changes on the next
+// load instead of running yesterday's cached copy.
+function assetUrl(rel: string): string {
+  try {
+    const stat = fs.statSync(sitePath(rel))
+    return `/site/${rel}?v=${Math.floor(stat.mtimeMs).toString(36)}`
+  } catch {
+    return `/site/${rel}`
+  }
+}
+
 function serveStatic(pathname: string): Response | null {
   const rel = pathname.replace(/^\/site\//, '')
   if (!rel || rel.includes('..') || !/^[\w./-]+$/.test(rel)) return null
@@ -824,10 +836,12 @@ function serveStatic(pathname: string): Response | null {
                   : ext === '.woff2'
                     ? 'font/woff2'
                     : 'application/octet-stream'
+    const cacheControl =
+      ext === '.css' || ext === '.js' ? 'public, max-age=0, must-revalidate' : 'public, max-age=86400'
     return new Response(data, {
       headers: {
         'content-type': type,
-        'cache-control': 'public, max-age=86400',
+        'cache-control': cacheControl,
         ...SECURITY_HEADERS,
       },
     })
@@ -858,6 +872,7 @@ function renderHomePage(loggedIn: boolean): string {
       .join('')
   const footer = `
       ${loggedIn ? `<a href="/admin">open dashboard</a>` : `<a href="/login">admin login</a>`}
+      <a href="/intro">what is this?</a>
       <a href="/status.json">status</a>
       <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>
       <span>made by <a href="https://jacob.navaratne.uk/">Jacob Navaratne</a> &amp; <a href="https://yershon.dev/">Freddie Yershon</a></span>
@@ -870,7 +885,7 @@ function renderHomePage(loggedIn: boolean): string {
 <title>christmas notes</title>
 <meta name="description" content="send christmas notes in the Hack Club Slack!">
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
-<link rel="stylesheet" href="/site/simple.css">
+<link rel="stylesheet" href="${assetUrl('simple.css')}">
 </head>
 <body>
 <div class="shell">
@@ -910,7 +925,7 @@ function renderHomePage(loggedIn: boolean): string {
     <div class="foot">${footer}</div>
   </aside>
 </div>
-<script src="/site/public.js"></script>
+<script src="${assetUrl('public.js')}"></script>
 </body>
 </html>`
 }
@@ -923,7 +938,7 @@ function renderLoginPage(): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>admin login · christmas notes</title>
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
-<link rel="stylesheet" href="/site/simple.css">
+<link rel="stylesheet" href="${assetUrl('simple.css')}">
 </head>
 <body class="login-page">
 <main class="login-main">
@@ -950,13 +965,81 @@ function renderLoginPage(): string {
   </form>
   <p class="error hidden" id="login-error" role="alert"></p>
   <div class="foot login-foot">
+    <a href="/intro">what is this?</a>
     <a href="/status.json">status</a>
     <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>
     <span>made by <a href="https://jacob.navaratne.uk/">Jacob Navaratne</a> &amp; <a href="https://yershon.dev/">Freddie Yershon</a></span>
     <a href="https://hackclub.slack.com/team/U09A2B4JQ0G">hosted by @wkc</a>
   </div>
 </main>
-<script src="/site/public.js"></script>
+<script src="${assetUrl('public.js')}"></script>
+</body>
+</html>`
+}
+
+function renderIntroPage(): string {
+  const copyIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>what is christmas notes?</title>
+<meta name="description" content="what christmas notes is, how it works, and where to find it.">
+<link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
+<link rel="stylesheet" href="${assetUrl('simple.css')}">
+</head>
+<body class="intro-page">
+<main class="main intro-main">
+  <a class="back" href="/">← home</a>
+  <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
+  <h1>what is christmas notes?</h1>
+  <p class="subtitle">a slack bot for sending christmas notes to your friends in hack club.</p>
+  <p class="intro-lede">christmas notes is a slack-contained bot used for sending optionally anon christmas notes to your friends, delivered on christmas day. write a note for anyone in hack club, a reviewer checks it, and on christmas day they get everything at once, at their local midnight.</p>
+  <div class="intro-callout">
+    <span>write a note in slack with</span>
+    <div class="codebox">
+      <span>/send-note</span>
+      <button type="button" class="copy-btn" data-copy="/send-note" aria-label="Copy command" title="Copy">${copyIcon}</button>
+    </div>
+    <span>or open the bot's app home, or dm the bot.</span>
+  </div>
+  <section class="intro-section">
+    <h2>how it works</h2>
+    <ol class="intro-steps">
+      <li><strong>write a note.</strong> use the app home, dm the bot, or run <span class="mono">/send-note</span>. you can @ someone after the command to pre-fill them, and attach up to 3 images (jpg, png, gif or webp, 4 MB each). images are auto-uploaded to the hack club cdn, so anyone with the link can see them.</li>
+      <li><strong>a human checks it.</strong> a reviewer approves or rejects the note, and it is logged. it doesn't matter if the note is anon, reviewers can still see who sent it just in case. you can withdraw a note whenever you want, right up to an hour before christmas day.</li>
+      <li><strong>it arrives on christmas day.</strong> at local midnight, the bot releases all the notes for that person together, in one go. anon notes don't show who sent them.</li>
+    </ol>
+  </section>
+  <section class="intro-section">
+    <h2>good to know</h2>
+    <ul class="intro-list">
+      <li>notes can be anonymous, and you can opt in or out from the bot's app home.</li>
+      <li>if you opted out, you can opt back in from the app home whenever you like.</li>
+      <li>the public feed in <a href="https://hackclub.slack.com/archives/C0CQAA62MSB">#xmas-notes</a> shows notes as they are sent (anon ones keep the sender hidden).</li>
+    </ul>
+  </section>
+  <section class="intro-section">
+    <h2>links</h2>
+    <ul class="intro-links">
+      <li><a href="https://hackclub.slack.com/archives/C0CQAA62MSB">#xmas-notes in slack</a><span>the public feed and the place to ask for help</span></li>
+      <li><a href="https://hackclub.com/slack/">join the hack club slack</a><span>where the bot lives</span></li>
+      <li><a href="/">live stats</a><span>how many notes have been written and approved so far</span></li>
+      <li><a href="https://github.com/JacobNavaratne/xmas-notes">source code on github</a><span>made by Jacob Navaratne and Freddie Yershon</span></li>
+      <li><a href="/status.json">status</a><span>is the bot up?</span></li>
+      <li><a href="https://github.com/heygideon/hugs-bot/">hugs bot by gideon</a><span>the inspiration</span></li>
+    </ul>
+  </section>
+  <div class="foot">
+    <a href="/login">admin login</a>
+    <a href="/status.json">status</a>
+    <a href="https://github.com/JacobNavaratne/xmas-notes">source</a>
+    <span>made by <a href="https://jacob.navaratne.uk/">Jacob Navaratne</a> &amp; <a href="https://yershon.dev/">Freddie Yershon</a></span>
+    <a href="https://hackclub.slack.com/team/U09A2B4JQ0G">hosted by @wkc</a>
+  </div>
+</main>
+<script src="${assetUrl('public.js')}"></script>
 </body>
 </html>`
 }
@@ -979,8 +1062,8 @@ function renderAdminPage(): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin · Christmas Notes</title>
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
-<link rel="stylesheet" href="/site/styles.css">
-<link rel="stylesheet" href="/site/admin-theme.css">
+<link rel="stylesheet" href="${assetUrl('styles.css')}">
+<link rel="stylesheet" href="${assetUrl('admin-theme.css')}">
 </head>
 <body class="admin-body">
 <div class="admin-shell">
@@ -1012,7 +1095,7 @@ function renderAdminPage(): string {
   </main>
 </div>
 <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
-<script src="/site/admin.js"></script>
+<script src="${assetUrl('admin.js')}"></script>
 </body>
 </html>`
 }
@@ -1069,6 +1152,9 @@ export async function handleSiteRequest(
     const session = await currentSession(env, request)
     if (session) return redirect('/admin')
     return html(renderLoginPage())
+  }
+  if (method === 'GET' && pathname === '/intro') {
+    return html(renderIntroPage())
   }
   if (method === 'GET' && pathname === '/admin') {
     const session = await currentSession(env, request)

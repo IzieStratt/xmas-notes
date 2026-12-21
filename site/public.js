@@ -142,14 +142,28 @@
     }
   }
 
+  function showTab(id) {
+    if (!TAB_IDS.includes(id)) return
+    if (location.hash !== '#' + id) {
+      location.hash = id
+    }
+    paint()
+    if (id !== 'home') loadStats()
+    window.scrollTo(0, 0)
+  }
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[data-tab]') : null
+    if (!a) return
+    const id = a.getAttribute('data-tab')
+    if (!id || !TAB_IDS.includes(id)) return
+    e.preventDefault()
+    showTab(id)
+  })
   if (viewHome && viewStat) {
     paint()
     loadStats()
-    window.addEventListener('hashchange', () => {
-      paint()
-      if (activeTab() !== 'home') loadStats()
-      window.scrollTo(0, 0)
-    })
+    window.addEventListener('hashchange', () => showTab(activeTab()))
+    window.addEventListener('popstate', () => showTab(activeTab()))
     setInterval(() => loadStats(true), 60000)
   }
 
