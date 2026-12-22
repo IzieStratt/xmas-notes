@@ -632,10 +632,13 @@ export async function postToReview(env: Env, noteId: number): Promise<void> {
   const initial = await getNote(env.DB, noteId)
   if (!initial) return
 
-  // AI first pass only for senders who opted in. Any failure returns null and
-  // the note just takes the normal human review path below.
+  // AI first pass only for senders who opted in, and never when the sender
+  // picked a specific reviewer: that route is meant to stay private, goes
+  // only to that reviewer's DM, and must not be auto-approved in the channel.
+  // Any failure returns null and the note takes the normal human review path.
   const sender = await getPerson(env.DB, initial.sender_id)
-  const verdict = sender?.ai_opt_in === 1 ? await reviewBody(env, initial.body) : null
+  const verdict =
+    !initial.reviewer_id && sender?.ai_opt_in === 1 ? await reviewBody(env, initial.body) : null
   if (verdict?.decision === 'approved') {
     // The model only ever reads the text. A note with pictures has to be
     // seen by a human, so it is never auto-approved; if the image lookup

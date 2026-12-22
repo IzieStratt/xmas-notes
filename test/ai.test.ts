@@ -170,6 +170,37 @@ describe('AI first pass on a single note', () => {
     expect(JSON.stringify(dm.blocks)).toContain('review_retract')
   })
 
+  test('a requested reviewer bypasses AI and gets the card by DM, not the channel', async () => {
+    const { env, calls } = setup('{"badness": 1, "reason": "fine"}', { reviewers: [REVIEWER] })
+    const id = await insertNote(env.DB, {
+      sender_id: SENDER,
+      recipient_id: RECIPIENT,
+      body: 'for freddie only',
+      anonymous: false,
+    })
+    await env.DB.prepare('UPDATE notes SET reviewer_id = ? WHERE id = ?').bind(REVIEWER, id).run()
+    await postToReview(env, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('pending')
+    expect(note?.reviewer_id).toBe(REVIEWER)
+    expect(note?.ai_score).toBeNull()
+    expect(note?.review_redacted).toBe(1)
+    expect(calls.some((c) => c.method === 'ai')).toBe(false)
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const dm = posts.find((b) => b.channel === 'D-UREVIEW001')
+    expect(dm).toBeTruthy()
+    expect(JSON.stringify(dm.blocks)).toContain('review_approve')
+    expect(JSON.stringify(dm.blocks)).toContain('for freddie only')
+    const channelCard = posts.find(
+      (b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('for freddie only')
+    )
+    expect(channelCard).toBeFalsy()
+    const channelNotice = posts.find(
+      (b) => b.channel === 'C_REV' && String(b.text ?? '').includes(`waiting for <@${REVIEWER}>`)
+    )
+    expect(channelNotice).toBeTruthy()
+  })
+
   test('5-8 leaves it pending with the AI note for a human reviewer', async () => {
     const { env, calls } = setup('{"badness": 7, "reason": "mildly rude", "review_note": "maybe a bit mean, human should decide"}')
     const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'hmm', anonymous: false })
