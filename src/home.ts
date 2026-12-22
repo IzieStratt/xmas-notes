@@ -424,7 +424,7 @@ export async function homeBlocks(
       if (currentPage > 1) {
         pager.push(
           button({
-            action_id: 'home_notes_page',
+            action_id: 'home_notes_prev',
             text: M.homeNotesPrev,
             value: String(currentPage - 1),
           })
@@ -433,7 +433,7 @@ export async function homeBlocks(
       if (currentPage < totalPages) {
         pager.push(
           button({
-            action_id: 'home_notes_page',
+            action_id: 'home_notes_next',
             text: M.homeNotesNext,
             value: String(currentPage + 1),
           })

@@ -275,7 +275,12 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return runDemoToggle(env, actor, true, modalId)
     case 'admin_demo_off':
       return runDemoToggle(env, actor, false, modalId)
-    case 'home_notes_page': {
+    // home_notes_page stays as an alias for views published before the
+    // previous/next buttons got distinct action ids (Slack rejects duplicate
+    // action ids within one actions block).
+    case 'home_notes_page':
+    case 'home_notes_prev':
+    case 'home_notes_next': {
       const wantedPage = Math.max(1, Number.parseInt(String(action.value ?? '1'), 10) || 1)
       await republishHome(env, actor, 'notes', wantedPage)
       return

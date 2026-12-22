@@ -94,7 +94,7 @@ describe('App Home notes pagination', () => {
     expect(textOf(page1)).toContain('note-06')
     expect(textOf(page1)).not.toContain('note-05')
     expect(textOf(page1)).toContain('showing 1-20 of 25 notes · page 1 of 2')
-    const next = page1.find((b: any) => b.type === 'actions' && b.elements?.some((e: any) => e.action_id === 'home_notes_page'))
+    const next = page1.find((b: any) => b.type === 'actions' && b.elements?.some((e: any) => e.action_id === 'home_notes_next'))
     expect(JSON.stringify(next)).toContain('"value":"2"')
 
     const page2 = await homeBlocks(env, SENDER, 'notes', 2)
@@ -102,7 +102,7 @@ describe('App Home notes pagination', () => {
     expect(textOf(page2)).toContain('note-01')
     expect(textOf(page2)).not.toContain('note-06')
     expect(textOf(page2)).toContain('showing 21-25 of 25 notes · page 2 of 2')
-    const prev = page2.find((b: any) => b.type === 'actions' && b.elements?.some((e: any) => e.action_id === 'home_notes_page'))
+    const prev = page2.find((b: any) => b.type === 'actions' && b.elements?.some((e: any) => e.action_id === 'home_notes_prev'))
     expect(JSON.stringify(prev)).toContain('"value":"1"')
   })
 
@@ -112,6 +112,7 @@ describe('App Home notes pagination', () => {
     expect(textOf(page)).toContain('note-01')
     expect(textOf(page)).toContain('note-17')
     expect(textOf(page)).toContain('showing 1-17 of 17 notes · page 1 of 1')
-    expect(textOf(page)).not.toContain('home_notes_page')
+    expect(textOf(page)).not.toContain('home_notes_prev')
+    expect(textOf(page)).not.toContain('home_notes_next')
   })
 })
