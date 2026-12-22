@@ -87,7 +87,7 @@ describe('reviewBody', () => {
   })
 })
 
-function setup(aiContent: string, opts: { optIn?: number; asked?: number } = {}) {
+function setup(aiContent: string, opts: { optIn?: number; asked?: number; reviewers?: string[] } = {}) {
   const sqlite = new Database(':memory:')
   const dir = path.join(import.meta.dir, '..', 'migrations')
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
@@ -109,7 +109,7 @@ function setup(aiContent: string, opts: { optIn?: number; asked?: number } = {})
     const body = init?.body ? JSON.parse(String(init.body)) : Object.fromEntries(new URL(url).searchParams)
     calls.push({ method, body, url })
     let data: any = { ok: true }
-    if (method === 'conversations.members') data = { ok: true, members: [REVIEWER], response_metadata: { next_cursor: '' } }
+    if (method === 'conversations.members') data = { ok: true, members: opts.reviewers ?? [REVIEWER], response_metadata: { next_cursor: '' } }
     else if (method === 'users.info') data = { ok: true, user: { id: body.user, name: body.user, profile: {}, tz: 'UTC' } }
     else if (method === 'conversations.open') data = { ok: true, channel: { id: `D-${(body.users ?? [body.user])[0]}` } }
     else if (method === 'chat.postMessage' || method === 'chat.update') { ts++; data = { ok: true, ts: String(ts) } }
@@ -146,6 +146,28 @@ describe('AI first pass on a single note', () => {
     expect(reviewCard).toBeTruthy()
     expect(JSON.stringify(reviewCard.blocks)).not.toContain('ai_to_manual')
     expect(posts.some((b) => b.channel === 'C_HELP')).toBe(true)
+  })
+
+  test('AI auto-approval for a reviewer posts an approved notice, not pending', async () => {
+    const { env, calls } = setup('{"badness": 2, "reason": "lovely festive note"}', {
+      reviewers: [RECIPIENT, REVIEWER],
+    })
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'merry christmas!', anonymous: false })
+    await postToReview(env, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('approved')
+    expect(note?.reviewed_by).toBe('ai')
+    expect(note?.review_redacted).toBe(1)
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const notice = posts.find(
+      (b) => b.channel === 'C_REV' && typeof b.text === 'string' && b.text.includes('addressed to a reviewer')
+    )
+    expect(notice).toBeTruthy()
+    expect(String(notice.text).toLowerCase()).toContain('approved')
+    expect(String(notice.text)).not.toContain('waiting for review')
+    const dm = posts.find((b) => b.channel === 'D-UREVIEW001')
+    expect(dm).toBeTruthy()
+    expect(JSON.stringify(dm.blocks)).toContain('review_retract')
   })
 
   test('5-8 leaves it pending with the AI note for a human reviewer', async () => {

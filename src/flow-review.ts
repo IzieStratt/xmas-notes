@@ -19,6 +19,7 @@ import {
   heldCard,
   pendingCard,
   rejectedCard,
+  reviewStatus,
   withdrawnCard,
 } from './cards'
 import { dropFeedNote, postFeedNote } from './feed'
@@ -65,25 +66,6 @@ async function blockBulkSelfReview(env: Env, actorId: string, note: Note): Promi
 async function cardText(env: Env, note: Note): Promise<string> {
   const info = await cardInfoFor(env, note)
   return fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName })
-}
-
-function reviewStatus(note: Note): string {
-  switch (note.status) {
-    case 'approved':
-      return M.statusApproved
-    case 'sent':
-      return M.statusSent
-    case 'held':
-      return M.statusHeld
-    case 'withdrawn':
-      return M.statusWithdrawn
-    case 'rejected':
-      return fmt(M.statusRejected, { reason: note.reject_reason ?? '' })
-    case 'cancelled':
-      return fmt(M.statusCancelled, { reason: note.reject_reason ?? '' })
-    default:
-      return M.statusPending
-  }
 }
 
 // Updates the channel card (or its redacted status line) and every reviewer

@@ -1,7 +1,7 @@
 // Flow: send a note. Modal, validation (one copy per failure), insert,
 // the "on its way" DM with its stored ts, then the review card.
 
-import { approvedCard, pendingCard, rejectedCard } from './cards'
+import { approvedCard, pendingCard, rejectedCard, reviewStatus } from './cards'
 import type { Env } from './config'
 import { logDebug } from './debug'
 import { demoLog, demoState, inDemo, virtualNow } from './demo'
@@ -792,7 +792,7 @@ async function postReviewByDm(env: Env, note: Note): Promise<void> {
 
   const noticeTs = await postMessage(env, {
     channel: env.REVIEW_CHANNEL_ID,
-    text: fmt(M.reviewDmNotice, { status: M.statusPending }),
+    text: fmt(M.reviewDmNotice, { status: reviewStatus(note) }),
   })
   await setReviewTs(env.DB, note.id, env.REVIEW_CHANNEL_ID, noticeTs)
   await setReviewRedacted(env.DB, note.id)
@@ -851,7 +851,7 @@ async function postToRequestedReviewer(env: Env, note: Note): Promise<boolean> {
   try {
     const noticeTs = await postMessage(env, {
       channel: env.REVIEW_CHANNEL_ID,
-      text: fmt(M.reviewRequestedNotice, { reviewer: reviewerId, status: M.statusPending }),
+      text: fmt(M.reviewRequestedNotice, { reviewer: reviewerId, status: reviewStatus(note) }),
     })
     await setReviewTs(env.DB, note.id, env.REVIEW_CHANNEL_ID, noticeTs)
     await setReviewRedacted(env.DB, note.id)

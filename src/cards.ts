@@ -16,6 +16,27 @@ export interface CardInfo {
   images: string[] // /img/<id> urls attached to the note
 }
 
+// Short status for the redacted channel line that tracks a reviewer
+// recipient's note. Keep it in step with the note's real status.
+export function reviewStatus(note: Note): string {
+  switch (note.status) {
+    case 'approved':
+      return M.statusApproved
+    case 'sent':
+      return M.statusSent
+    case 'held':
+      return M.statusHeld
+    case 'withdrawn':
+      return M.statusWithdrawn
+    case 'rejected':
+      return fmt(M.statusRejected, { reason: note.reject_reason ?? '' })
+    case 'cancelled':
+      return fmt(M.statusCancelled, { reason: note.reject_reason ?? '' })
+    default:
+      return M.statusPending
+  }
+}
+
 // Notes with images get one simple button that opens a pop-up with them,
 // instead of scattering full-size images through the channel.
 function viewImagesButton(note: Note, info: CardInfo): Block | null {
