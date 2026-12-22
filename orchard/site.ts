@@ -33,6 +33,7 @@ import { runCron } from '../src/cron'
 import { setDemoMode } from '../src/demo'
 import { writeAudit, recentAudit } from '../src/audit'
 import { republishHome, republishListChangeHomes } from '../src/home'
+import { reviewerTallies } from '../src/notes'
 import type { OrchardRuntime } from './env'
 
 const SESSION_COOKIE = 'xmas_admin'
@@ -311,6 +312,28 @@ async function computePublicStats(env: Env): Promise<Record<string, unknown>> {
   if (s.submissions_paused === '1') phase = 'paused'
   else if (!Number.isNaN(openAt) && now < openAt) phase = 'upcoming'
   else if (!Number.isNaN(closeAt) && now >= closeAt) phase = 'closed'
+  const tallies = await reviewerTallies(db)
+  const leaderboard = await Promise.all(
+    tallies.map(async (t) => {
+      let name = ''
+      try {
+        const row = await db
+          .prepare('SELECT display, real, name FROM user_names WHERE user_id = ?1')
+          .bind(t.user_id)
+          .first<{ display?: string; real?: string; name?: string }>()
+        name = row?.display?.trim() || row?.real?.trim() || row?.name?.trim() || ''
+      } catch {
+        // the page still has the id and Cachet can fill the name in
+      }
+      return {
+        userId: t.user_id,
+        name: name || 'a reviewer',
+        total: t.total,
+        approved: t.approved,
+        rejected: t.rejected,
+      }
+    })
+  )
   return {
     counts: by,
     total,
@@ -320,6 +343,7 @@ async function computePublicStats(env: Env): Promise<Record<string, unknown>> {
     rejected: by.rejected ?? 0,
     senders: senders?.n ?? 0,
     recipients: recipients?.n ?? 0,
+    leaderboard,
     daily,
     schedule: {
       phase,
@@ -857,6 +881,7 @@ function renderHomePage(loggedIn: boolean): string {
     ['approved', 'Approved'],
     ['delivered', 'Delivered'],
     ['people', 'People'],
+    ['leaderboard', 'Leaderboard'],
     ['daily', 'Daily'],
     ['schedule', 'Schedule'],
     ['orchard', 'Orchard'],

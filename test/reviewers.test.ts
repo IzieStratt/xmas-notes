@@ -39,10 +39,10 @@ describe('reviewerTallies', () => {
     const sqlite = new Database(':memory:')
     sqlite.run(`CREATE TABLE notes (
       id INTEGER PRIMARY KEY, status TEXT, reject_reason TEXT,
-      reviewed_by TEXT, reviewed_at TEXT
+      reviewed_by TEXT, reviewed_at TEXT, anonymous INTEGER NOT NULL DEFAULT 0
     )`)
     const add = sqlite.prepare(
-      'INSERT INTO notes (status, reject_reason, reviewed_by, reviewed_at) VALUES (?, ?, ?, ?)'
+      'INSERT INTO notes (status, reject_reason, reviewed_by, reviewed_at, anonymous) VALUES (?, ?, ?, ?, 0)'
     )
     add.run('approved', null, 'UA', '2026-12-10T10:00:00Z')
     add.run('sent', null, 'UA', '2026-12-10T11:00:00Z')
@@ -52,6 +52,12 @@ describe('reviewerTallies', () => {
     add.run('rejected', 'banned', 'UB', '2026-12-10T09:30:00Z') // ban sweep: not a review
     add.run('approved', null, 'demo', '2026-12-10T09:00:00Z') // demo auto-approval
     add.run('pending', null, null, null)
+    // Anonymous-note reviews never count towards the leaderboard.
+    sqlite
+      .prepare(
+        'INSERT INTO notes (status, reject_reason, reviewed_by, reviewed_at, anonymous) VALUES (?, ?, ?, ?, 1)'
+      )
+      .run('approved', null, 'UA', '2026-12-10T14:00:00Z')
 
     const tallies = await reviewerTallies(d1Shim(sqlite))
     expect(tallies.map((t) => [t.user_id, t.approved, t.rejected, t.total])).toEqual([

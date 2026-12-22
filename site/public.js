@@ -21,6 +21,77 @@
     return Math.floor(h / 24) + 'd ' + (h % 24) + 'h'
   }
 
+  // --- Cachet profiles for the leaderboard -------------------------------
+  const CACHET_USERS = 'https://cachet.hackclub.com/users/'
+  const CACHET_STORE = 'xmas-cachet-profiles'
+  const CACHET_TTL_MS = 6 * 60 * 60 * 1000
+  let cachetCache = null
+  let cachetSaveTimer = null
+
+  function cachetStore() {
+    if (cachetCache) return cachetCache
+    cachetCache = {}
+    try {
+      const raw = localStorage.getItem(CACHET_STORE)
+      if (raw) {
+        const saved = JSON.parse(raw)
+        if (saved && saved.expires > Date.now() && saved.data) cachetCache = saved.data
+      }
+    } catch (err) {}
+    return cachetCache
+  }
+  function saveCachetSoon() {
+    if (cachetSaveTimer) return
+    cachetSaveTimer = setTimeout(() => {
+      cachetSaveTimer = null
+      try {
+        localStorage.setItem(
+          CACHET_STORE,
+          JSON.stringify({ expires: Date.now() + CACHET_TTL_MS, data: cachetStore() })
+        )
+      } catch (err) {}
+    }, 400)
+  }
+  function applyCachetProfile(id, p) {
+    document.querySelectorAll('[data-cachet-name="' + id + '"]').forEach((el) => {
+      const name = (p && (p.displayName || p.realName)) || el.getAttribute('data-fallback') || id
+      el.textContent = name
+    })
+  }
+  function hydrateCachetProfiles() {
+    const ids = [...new Set([...document.querySelectorAll('[data-cachet-id]')].map((el) => el.getAttribute('data-cachet-id')))]
+    ids.forEach((id) => {
+      if (!id) return
+      const store = cachetStore()
+      if (store[id]) {
+        applyCachetProfile(id, store[id])
+        return
+      }
+      fetch(CACHET_USERS + encodeURIComponent(id))
+        .then((res) => (res.ok ? res.json() : null))
+        .then((j) => {
+          if (!j) return
+          const p = {
+            displayName: String(j.displayName || ''),
+            realName: String(j.realName || ''),
+            pronouns: String(j.pronouns || ''),
+          }
+          store[id] = p
+          saveCachetSoon()
+          applyCachetProfile(id, p)
+        })
+        .catch(() => {})
+    })
+  }
+  document.addEventListener(
+    'error',
+    (e) => {
+      const el = e.target
+      if (el && el.tagName === 'IMG' && el.classList.contains('lb-avatar')) el.classList.add('broken')
+    },
+    true
+  )
+
   // --- copy buttons ---
   document.addEventListener('click', (e) => {
     const btn = e.target && e.target.closest ? e.target.closest('[data-copy]') : null
@@ -38,7 +109,7 @@
   // --- public tabs ---
   const viewHome = document.getElementById('view-home')
   const viewStat = document.getElementById('view-stat')
-  const TAB_IDS = ['home', 'notes', 'approved', 'delivered', 'people', 'daily', 'schedule', 'orchard']
+  const TAB_IDS = ['home', 'notes', 'approved', 'delivered', 'people', 'leaderboard', 'daily', 'schedule', 'orchard']
   let stats = null
   let loading = false
 
@@ -55,6 +126,21 @@
     if (id === 'approved') return statBig('approved', num(d.approved), 'checked and ready for Christmas Day.')
     if (id === 'delivered') return statBig('delivered', num(d.delivered), 'arrived at local midnight on 25 December.')
     if (id === 'people') return statBig('people getting notes', num(d.recipients), `written by ${num(d.senders)} people so far.`)
+    if (id === 'leaderboard') {
+      const board = d.leaderboard || []
+      if (board.length === 0) return '<p class="kicker">leaderboard</p><p class="stat-note">no reviews yet.</p>'
+      const rows = board
+        .map((r, i) => {
+          const userId = String(r.userId || '')
+          const fallback = String(r.name || userId || 'a reviewer')
+          const initial = (fallback.trim()[0] || '?').toUpperCase()
+          const rank = i + 1
+          return `<div class="lb-row"><span class="lb-rank${rank <= 3 ? ' top' : ''}">${rank}</span><span class="lb-avatar-wrap"><span class="lb-initial">${esc(initial)}</span><img class="lb-avatar" src="${esc(CACHET_USERS + encodeURIComponent(userId) + '/r')}" alt="" loading="lazy"></span><span class="lb-person" data-cachet-id="${esc(userId)}"><span class="lb-name" data-cachet-name="${esc(userId)}" data-fallback="${esc(fallback)}">${esc(fallback)}</span><span class="lb-sub">${num(r.approved)} approved · ${num(r.rejected)} rejected</span></span><span class="lb-total">${num(r.total)}<span class="lb-total-label">reviewed</span></span></div>`
+        })
+        .join('')
+      const total = board.reduce((n, r) => n + Number(r.total || 0), 0)
+      return `<p class="kicker">leaderboard</p><div class="lb">${rows}</div><p class="stat-note">${num(total)} human reviews of named notes by ${num(board.length)} reviewers. anonymous notes don't count.</p>`
+    }
     if (id === 'daily') {
       const daily = d.daily || []
       const max = Math.max(1, ...daily.map((x) => x.n))
@@ -117,7 +203,10 @@
     if (viewHome && viewStat) {
       viewHome.classList.toggle('hidden', id !== 'home')
       viewStat.classList.toggle('hidden', id === 'home')
-      if (id !== 'home') viewStat.innerHTML = renderStat(id)
+      if (id !== 'home') {
+        viewStat.innerHTML = renderStat(id)
+        hydrateCachetProfiles()
+      }
     }
   }
 
@@ -125,7 +214,10 @@
     if (!viewStat) return
     if (loading) return
     if (stats && !force) {
-      if (activeTab() !== 'home') viewStat.innerHTML = renderStat(activeTab())
+      if (activeTab() !== 'home') {
+        viewStat.innerHTML = renderStat(activeTab())
+        hydrateCachetProfiles()
+      }
       return
     }
     loading = true
@@ -134,7 +226,10 @@
       const res = await fetch('/api/public/stats', { cache: 'no-store' })
       if (!res.ok) throw new Error('http ' + res.status)
       stats = await res.json()
-      if (activeTab() !== 'home') viewStat.innerHTML = renderStat(activeTab())
+      if (activeTab() !== 'home') {
+        viewStat.innerHTML = renderStat(activeTab())
+        hydrateCachetProfiles()
+      }
     } catch (err) {
       if (activeTab() !== 'home') viewStat.innerHTML = '<p class="loading">could not load stats right now.</p>'
     } finally {

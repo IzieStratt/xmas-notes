@@ -73,7 +73,11 @@ export function aiBlocks(note: Note): Block[] {
       if (note.status !== 'approved') break
       return [section(fmt(M.aiAutoApprovedCard, { score, note: noteText }))]
     case 'flagged':
-      return [section(fmt(M.aiFlaggedCard, { score, note: noteText }))]
+      // Once a human has decided, the old "needs a human reviewer" line is
+      // stale; the approved/rejected card carries the real decision instead.
+      return note.status === 'pending'
+        ? [section(fmt(M.aiFlaggedCard, { score, note: noteText }))]
+        : []
     case 'rejected':
       if (note.status !== 'rejected') break
       return [section(fmt(M.aiAutoRejectedCard, { score, note: noteText }))]

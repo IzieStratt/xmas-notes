@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { decisionForScore, parseAiResponse, reviewBody } from '../src/ai'
 import { aiOptInModal, postToReview, submitAiOptIn } from '../src/flow-send'
-import { runSenderRequestReview } from '../src/flow-review'
+import { runApprove, runSenderRequestReview } from '../src/flow-review'
 import { insertNote, getNote } from '../src/notes'
 import { claimAiPrompt, getPerson } from '../src/people'
 import { homeBlocks } from '../src/home'
@@ -182,6 +182,21 @@ describe('AI first pass on a single note', () => {
     const reviewCard = posts.find((b) => b.channel === 'C_REV' && JSON.stringify(b.blocks ?? []).includes('review_approve'))
     expect(JSON.stringify(reviewCard.blocks)).toContain('maybe a bit mean')
     expect(JSON.stringify(reviewCard.blocks)).toContain('needs a human reviewer')
+  })
+
+  test('human approval of a flagged note replaces the stale needs-a-human AI line', async () => {
+    const { env, calls } = setup('{"badness": 6, "reason": "borderline", "review_note": "mildly rude"}')
+    const id = await insertNote(env.DB, { sender_id: SENDER, recipient_id: RECIPIENT, body: 'hmm', anonymous: false })
+    await postToReview(env, id)
+    expect((await getNote(env.DB, id))?.status).toBe('pending')
+    await runApprove(env, REVIEWER, id)
+    const note = await getNote(env.DB, id)
+    expect(note?.status).toBe('approved')
+    const updates = calls.filter((c) => c.method === 'chat.update').map((c) => c.body)
+    expect(updates.length).toBeGreaterThan(0)
+    const card = updates.find((b) => JSON.stringify(b.blocks ?? []).includes('Approved by'))
+    expect(card).toBeTruthy()
+    expect(JSON.stringify(card.blocks)).not.toContain('needs a human reviewer')
   })
 
   test('9-10 auto-rejects with a short AI reason and a return button', async () => {
