@@ -131,6 +131,25 @@ export function isBulkAllowed(settings: Record<string, string>, userId: string):
   return parseAllowList(settings.bulk_access).includes(userId)
 }
 
+// Bulk note templates can personalise each copy with {user.name} and
+// {user.slack}. Names are escaped by userDisplayMrkdwn; the slack placeholder
+// becomes a real mention.
+const BULK_PLACEHOLDER_TYPO_RE = /(?<!\{)user\.(name|slack)\}/
+
+export function hasBulkPlaceholders(body: string): boolean {
+  return /\{user\.(name|slack)\}/.test(body)
+}
+
+export function hasBulkPlaceholderTypo(body: string): boolean {
+  return BULK_PLACEHOLDER_TYPO_RE.test(body)
+}
+
+export async function renderBulkBody(env: Env, body: string, recipientId: string): Promise<string> {
+  if (!hasBulkPlaceholders(body)) return body
+  const name = await userDisplayMrkdwn(env, recipientId)
+  return body.replace(/\{user\.name\}/g, name).replace(/\{user\.slack\}/g, `<@${recipientId}>`)
+}
+
 function bulkStatusText(status: string): string {
   switch (status) {
     case 'draft':
@@ -210,6 +229,7 @@ export async function submitBulkCompose(
   const errors: Record<string, string> = {}
   if (body.length === 0) errors.block_bulk_body = M.bulkErrEmpty
   else if (body.length > 2000) errors.block_bulk_body = M.bulkErrTooLong
+  else if (hasBulkPlaceholderTypo(body)) errors.block_bulk_body = M.bulkErrPlaceholderTypo
 
   const { person } = await ensurePerson(env.DB, userId)
   const gate = await submissionsGate(env, person)
@@ -276,10 +296,11 @@ export async function checkBulkRecipients(
   return checks
 }
 
-export function bulkCheckView(
+export async function bulkCheckView(
+  env: Env,
   group: BulkGroup,
   checks: BulkRecipientCheck[]
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const ok = checks.filter((c) => c.ok)
   const bad = checks.filter((c) => !c.ok)
   const blocks: Block[] = [
@@ -288,6 +309,17 @@ export function bulkCheckView(
     ),
     ...quotedSections(group.body),
   ]
+  const first = ok[0]?.recipient
+  if (hasBulkPlaceholders(group.body) && first) {
+    blocks.push(
+      section(
+        fmt(M.bulkPreview, {
+          name: await userDisplayMrkdwn(env, first),
+          body: await renderBulkBody(env, group.body, first),
+        })
+      )
+    )
+  }
   const shown = checks.slice(0, 20)
   for (const c of shown) {
     blocks.push(
@@ -342,7 +374,7 @@ export async function submitBulkRecipients(
     .prepare("UPDATE bulk_groups SET recipients_json = ?2 WHERE id = ?1 AND sender_id = ?3 AND status = 'draft'")
     .bind(groupId, JSON.stringify(selected), userId)
     .run()
-  return { response_action: 'update', view: bulkCheckView(group, checks) }
+  return { response_action: 'update', view: await bulkCheckView(env, group, checks) }
 }
 
 export async function submitBulkConfirm(
@@ -427,7 +459,7 @@ export async function runBulkSubmit(env: Env, groupId: number): Promise<void> {
       const id = await insertNote(env.DB, {
         sender_id: group.sender_id,
         recipient_id: recipient,
-        body: group.body,
+        body: await renderBulkBody(env, group.body, recipient),
         anonymous: anon,
         demo,
         bulk: true,
@@ -462,7 +494,8 @@ export async function runBulkSubmit(env: Env, groupId: number): Promise<void> {
   let approvedBy: string | null = null
   let approvedAt: string | null = null
   let rejectReason: string | null = null
-  const verdict = person.ai_opt_in === 1 ? await reviewBody(env, group.body) : null
+  const aiSample = recipients[0] ? await renderBulkBody(env, group.body, recipients[0]) : group.body
+  const verdict = person.ai_opt_in === 1 ? await reviewBody(env, aiSample) : null
   if (verdict) {
     await setBulkGroupAi(env.DB, groupId, {
       score: verdict.score,
@@ -538,6 +571,16 @@ export async function buildBulkGroupCard(
   const headerTpl = group.anonymous === 1 ? M.bulkCardHeaderAnon : M.bulkCardHeader
   const text = fmt(headerTpl, { sender: group.sender_id, n })
   const blocks: Block[] = [section(fmt(headerTpl, { sender, n })), ...quotedSections(group.body)]
+  if (notes[0] && hasBulkPlaceholders(group.body)) {
+    blocks.push(
+      section(
+        fmt(M.bulkPreview, {
+          name: await userDisplayMrkdwn(env, notes[0].recipient_id),
+          body: notes[0].body,
+        })
+      )
+    )
+  }
   const mentions = notes
     .slice(0, 15)
     .map((x) => `<@${x.recipient_id}>`)

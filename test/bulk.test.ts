@@ -218,6 +218,49 @@ describe('bulk compose -> pick -> check -> send', () => {
     expect(recent[0]?.note_count).toBe(2)
   })
 
+  test('fills {user.name} and {user.slack} per recipient and previews one person', async () => {
+    const { env, calls } = setup()
+    const { ctx, flush } = ctxStub()
+    const groupId = await compose(env, 'hello {user.name}! {user.slack}')
+
+    const step2: any = await submitBulkRecipients(
+      env,
+      viewPayload(SENDER, String(groupId), {
+        block_bulk_recipients: { recipients: { selected_users: [RECIPIENT, RECIPIENT2] } },
+      })
+    )
+    const checkJson = JSON.stringify(step2.view.blocks)
+    expect(checkJson).toContain('filled in for ')
+    expect(checkJson).toContain('<@URECIP001>')
+
+    await submitBulkConfirm(env, viewPayload(SENDER, String(groupId), {}), ctx)
+    await flush()
+
+    const notes = await listBulkGroupNotes(env.DB, groupId)
+    expect(notes[0]?.body).toMatch(/^hello (?:URECIP001|<@URECIP001>)! <@URECIP001>$/)
+    expect(notes[1]?.body).toMatch(/^hello (?:URECIP002|<@URECIP002>)! <@URECIP002>$/)
+    expect(notes[0]?.body).not.toBe(notes[1]?.body)
+    const group = await getBulkGroup(env.DB, groupId)
+    expect(group?.body).toBe('hello {user.name}! {user.slack}')
+
+    const posts = calls.filter((c) => c.method === 'chat.postMessage').map((c) => c.body)
+    const card = posts.find((b) => b.channel === 'C_REV' && Array.isArray(b.blocks))
+    expect(JSON.stringify(card?.blocks)).toContain('filled in for ')
+    expect(JSON.stringify(card?.blocks)).toContain('<@URECIP001>')
+  })
+
+  test('rejects a mistyped user placeholder', async () => {
+    const { env } = setup()
+    const res: any = await submitBulkCompose(
+      env,
+      viewPayload(SENDER, '', {
+        block_bulk_body: { body: { value: 'hello (user.name}' } },
+      })
+    )
+    expect(res.response_action).toBe('errors')
+    expect(res.errors.block_bulk_body).toContain('placeholder')
+  })
+
   test('anonymous flag carries to every note', async () => {
     const { env } = setup()
     const res: any = await submitBulkCompose(env, {
