@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { reviewerTallies } from '../src/notes'
+import { clearReviewerCache, listReviewers } from '../src/roles'
 import {
   CLOSE_WARN_MS,
   NUDGE_AFTER_MS,
@@ -57,6 +58,51 @@ describe('reviewerTallies', () => {
       ['UA', 3, 1, 4],
       ['UB', 0, 1, 1],
     ])
+  })
+})
+
+describe('listReviewers', () => {
+  test('drops bots in the review channel so review DMs never target one', async () => {
+    const sqlite = new Database(':memory:')
+    sqlite.run('CREATE TABLE people (user_id TEXT, is_admin INTEGER)')
+    sqlite.prepare('INSERT INTO people (user_id, is_admin) VALUES (?, 1)').run('UADMIN0001')
+    const realFetch = globalThis.fetch
+    const humans = new Set(['UHUMAN0001', 'UHUMAN0002', 'UADMIN0001', 'UOWNER0001'])
+    const bots = new Set(['UBOT000001', 'USLACKBOT'])
+    globalThis.fetch = (async (input: any) => {
+      const url = new URL(String(input))
+      const method = url.pathname.split('/api/')[1] ?? ''
+      if (method === 'conversations.members') {
+        return new Response(
+          JSON.stringify({ ok: true, members: [...humans, ...bots], response_metadata: { next_cursor: '' } })
+        )
+      }
+      if (method === 'users.info') {
+        const id = url.searchParams.get('user') ?? ''
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            user: { id, name: id, is_bot: bots.has(id), profile: {} },
+          })
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }))
+    }) as any
+    try {
+      clearReviewerCache()
+      const env = {
+        DB: d1Shim(sqlite),
+        OWNER_ID: 'UOWNER0001',
+        SLACK_BOT_TOKEN: 'x',
+        REVIEW_CHANNEL_ID: 'C_REV',
+      } as any
+      const list = await listReviewers(env, env.DB)
+      expect(list.filter((id) => bots.has(id))).toEqual([])
+      expect(list.sort()).toEqual([...humans].sort())
+    } finally {
+      globalThis.fetch = realFetch
+      clearReviewerCache()
+    }
   })
 })
 

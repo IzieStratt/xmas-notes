@@ -5,6 +5,7 @@
 import type { Env } from './config'
 import type { Person } from './people'
 import { apiGet } from './slack'
+import { slackUser } from './users'
 
 export function isOwner(env: Env, userId: string): boolean {
   return userId === env.OWNER_ID
@@ -49,10 +50,26 @@ export async function reviewChannelMembers(env: Env): Promise<string[]> {
   return ids
 }
 
-// Everyone who can review: the live channel membership plus every admin.
+// Bots live in reviewer channels too (this app, channel alerters, GitHub), but
+// they cannot receive review DMs: Slack answers conversations.open with
+// cannot_dm_bot. Drop them from the roster callers use to send cards.
+async function humanReviewer(env: Env, id: string): Promise<boolean> {
+  try {
+    const user = await slackUser(env, id)
+    return !(user?.is_bot || user?.is_app_user || user?.deleted || id === 'USLACKBOT')
+  } catch {
+    // A failed lookup keeps the person rather than hiding a real reviewer.
+    return true
+  }
+}
+
+// Everyone who can review: the live channel membership plus every admin,
+// bots excluded.
 export async function listReviewers(env: Env, db: D1Database): Promise<string[]> {
   if (listCache && Date.now() - listCache.at < REVIEWER_LIST_TTL_MS) return listCache.ids
-  const ids = new Set<string>(await reviewChannelMembers(env))
+  const members = await reviewChannelMembers(env)
+  const keep = await Promise.all(members.map((id) => humanReviewer(env, id)))
+  const ids = new Set<string>(members.filter((_, i) => keep[i]))
   const admins = await db
     .prepare('SELECT user_id FROM people WHERE is_admin = 1')
     .all<{ user_id: string }>()
