@@ -112,6 +112,11 @@
   const TAB_IDS = ['home', 'notes', 'approved', 'delivered', 'people', 'leaderboard', 'daily', 'schedule', 'orchard']
   let stats = null
   let loading = false
+  let leaderboardView = 'reviewers'
+  try {
+    const savedView = localStorage.getItem('xmas-leaderboard-view')
+    if (savedView === 'reviewers' || savedView === 'senders') leaderboardView = savedView
+  } catch (err) {}
 
   function row(k, v) {
     return `<div class="row"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`
@@ -127,19 +132,37 @@
     if (id === 'delivered') return statBig('delivered', num(d.delivered), 'arrived at local midnight on 25 December.')
     if (id === 'people') return statBig('people getting notes', num(d.recipients), `written by ${num(d.senders)} people so far.`)
     if (id === 'leaderboard') {
-      const board = d.leaderboard || []
-      if (board.length === 0) return '<p class="kicker">leaderboard</p><p class="stat-note">no reviews yet.</p>'
+      const isSenders = leaderboardView === 'senders'
+      const board = (isSenders ? d.senderLeaderboard : d.leaderboard) || []
+      const fallbackLabel = isSenders ? 'a sender' : 'a reviewer'
+      const totalLabel = isSenders ? 'notes' : 'reviewed'
+      const toggle = `<div class="lb-toggle" role="tablist" aria-label="Leaderboard"><button type="button" class="lb-toggle-btn${isSenders ? '' : ' active'}" data-lb-view="reviewers" role="tab" aria-selected="${!isSenders}">reviewers</button><button type="button" class="lb-toggle-btn${isSenders ? ' active' : ''}" data-lb-view="senders" role="tab" aria-selected="${isSenders}">senders</button></div>`
+      if (board.length === 0) {
+        return `<p class="kicker">leaderboard</p>${toggle}<p class="stat-note">${isSenders ? 'no notes yet.' : 'no reviews yet.'}</p>`
+      }
       const rows = board
         .map((r, i) => {
           const userId = String(r.userId || '')
-          const fallback = String(r.name || userId || 'a reviewer')
+          const fallback = String(r.name || userId || fallbackLabel)
           const initial = (fallback.trim()[0] || '?').toUpperCase()
           const rank = i + 1
-          return `<div class="lb-row"><span class="lb-rank${rank <= 3 ? ' top' : ''}">${rank}</span><span class="lb-avatar-wrap"><span class="lb-initial">${esc(initial)}</span><img class="lb-avatar" src="${esc(CACHET_USERS + encodeURIComponent(userId) + '/r')}" alt="" loading="lazy"></span><span class="lb-person" data-cachet-id="${esc(userId)}"><span class="lb-name" data-cachet-name="${esc(userId)}" data-fallback="${esc(fallback)}">${esc(fallback)}</span><span class="lb-sub">${num(r.approved)} approved · ${num(r.rejected)} rejected</span></span><span class="lb-total">${num(r.total)}<span class="lb-total-label">reviewed</span></span></div>`
+          const sub = isSenders
+            ? [
+                r.approved ? `${num(r.approved)} approved` : '',
+                r.pending ? `${num(r.pending)} waiting` : '',
+                r.sent ? `${num(r.sent)} sent` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || 'no live notes'
+            : `${num(r.approved)} approved · ${num(r.rejected)} rejected`
+          return `<div class="lb-row"><span class="lb-rank${rank <= 3 ? ' top' : ''}">${rank}</span><span class="lb-avatar-wrap"><span class="lb-initial">${esc(initial)}</span><img class="lb-avatar" src="${esc(CACHET_USERS + encodeURIComponent(userId) + '/r')}" alt="" loading="lazy"></span><span class="lb-person" data-cachet-id="${esc(userId)}"><span class="lb-name" data-cachet-name="${esc(userId)}" data-fallback="${esc(fallback)}">${esc(fallback)}</span><span class="lb-sub">${sub}</span></span><span class="lb-total">${num(r.total)}<span class="lb-total-label">${totalLabel}</span></span></div>`
         })
         .join('')
       const total = board.reduce((n, r) => n + Number(r.total || 0), 0)
-      return `<p class="kicker">leaderboard</p><div class="lb">${rows}</div><p class="stat-note">${num(total)} human reviews of named notes by ${num(board.length)} reviewers. anonymous notes don't count.</p>`
+      const note = isSenders
+        ? `${num(total)} named notes from ${num(board.length)} senders. anonymous notes don't count.`
+        : `${num(total)} human reviews by ${num(board.length)} reviewers. anonymous notes count.`
+      return `<p class="kicker">leaderboard</p>${toggle}<div class="lb">${rows}</div><p class="stat-note">${note}</p>`
     }
     if (id === 'daily') {
       const daily = d.daily || []
@@ -253,6 +276,20 @@
     if (!id || !TAB_IDS.includes(id)) return
     e.preventDefault()
     showTab(id)
+  })
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-lb-view]') : null
+    if (!btn) return
+    const view = btn.getAttribute('data-lb-view')
+    if (view !== 'reviewers' && view !== 'senders') return
+    leaderboardView = view
+    try {
+      localStorage.setItem('xmas-leaderboard-view', view)
+    } catch (err) {}
+    if (viewStat && activeTab() === 'leaderboard') {
+      viewStat.innerHTML = renderStat('leaderboard')
+      hydrateCachetProfiles()
+    }
   })
   if (viewHome && viewStat) {
     paint()

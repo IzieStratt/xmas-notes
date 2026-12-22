@@ -105,20 +105,28 @@ describe('the sender leaderboard modal', () => {
       body TEXT NOT NULL,
       status TEXT NOT NULL,
       demo INTEGER NOT NULL DEFAULT 0,
+      anonymous INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     )`)
-    const add = (sender: string, status: string, created = '2026-12-19T00:00:00.000Z', demo = 0) =>
+    const add = (
+      sender: string,
+      status: string,
+      created = '2026-12-19T00:00:00.000Z',
+      demo = 0,
+      anonymous = 0
+    ) =>
       sqlite
         .prepare(
-          'INSERT INTO notes (sender_id, recipient_id, body, status, demo, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+          'INSERT INTO notes (sender_id, recipient_id, body, status, demo, anonymous, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
         )
-        .run(sender, 'URECIP', 'x', status, demo, created)
+        .run(sender, 'URECIP', 'x', status, demo, anonymous, created)
     add('U1', 'approved')
     add('U1', 'pending')
     add('U1', 'sent')
     add('U1', 'rejected')
     add('U1', 'withdrawn')
     add('U1', 'approved', '2026-12-19T00:00:00.000Z', 1) // demo: excluded
+    add('U1', 'approved', '2026-12-19T00:00:00.000Z', 0, 1) // anonymous: excluded
     add('U2', 'approved')
     add('U2', 'approved')
     add('U3', 'pending')
@@ -126,7 +134,7 @@ describe('the sender leaderboard modal', () => {
     return { sqlite, env: { DB: d1Shim(sqlite) } as any }
   }
 
-  test('ranks senders by live notes with a breakdown, viewer marked, demo/excluded out', async () => {
+  test('ranks senders by live named notes with a breakdown, viewer marked, demo/anonymous excluded out', async () => {
     const { env } = setupNotes()
     const view: any = await senderLeaderboardModal(env, 'U2')
     expect(view.title.text).toBe(M.senderLeaderboardModalTitle)
@@ -150,7 +158,8 @@ describe('the sender leaderboard modal', () => {
     sqlite.run(`CREATE TABLE notes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       sender_id TEXT NOT NULL, recipient_id TEXT NOT NULL, body TEXT NOT NULL,
-      status TEXT NOT NULL, demo INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+      status TEXT NOT NULL, demo INTEGER NOT NULL DEFAULT 0,
+      anonymous INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     )`)
     const view: any = await senderLeaderboardModal({ DB: d1Shim(sqlite) } as any, 'U1')
     expect(view.blocks).toHaveLength(1)

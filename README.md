@@ -71,7 +71,7 @@ As you can also see in the screenshots, there is an image of a message in the pu
 
 - Public stats + admin sign-in at `https://xmas.dino.icu/` (CNAME to `orchard.willkitch.me`).
 - Public `/intro` page (`https://xmas.dino.icu/intro`, no login) explains what the bot is and links to the Slack feed, source, stats, status and hugs bot. It is linked from the footer, not the stats menu bar.
-- The public **Leaderboard** tab shows human reviewers ranked by named-note reviews (Cachet pfps and display names), excluding anonymous notes.
+- The public **Leaderboard** tab toggles between human reviewers (anonymous-note reviews count) and senders (anonymous notes excluded), using Cachet pfps and display names.
 - Admin sign-in uses the bot to DM a 6-digit code to an admin's Slack account, then sets an HttpOnly cookie. Admins get the dashboard at `/admin` with notes, bulk groups, people, settings, activity log, backups/downloads and Orchard runtime stats.
 - No Slack app changes are needed for website auth (it uses the existing bot token DM).
 

@@ -1033,8 +1033,8 @@ export async function adminNumbersModal(env: Env): Promise<Record<string, unknow
 }
 
 // --- sender leaderboard ---
-// Admin-only ranking of who has sent the most live notes (pending, approved or
-// sent; rejected/withdrawn/cancelled and demo notes don't count).
+// Ranking of who has sent the most live notes (pending, approved or sent;
+// rejected/withdrawn/cancelled, demo notes and anonymous notes don't count).
 
 export interface SenderTally {
   user_id: string
@@ -1054,7 +1054,7 @@ export async function senderTallies(db: D1Database): Promise<SenderTally[]> {
          SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
          MAX(created_at) AS last_at
        FROM notes
-       WHERE demo = 0 AND status IN ('pending', 'approved', 'sent')
+       WHERE demo = 0 AND anonymous = 0 AND status IN ('pending', 'approved', 'sent')
        GROUP BY sender_id
        ORDER BY total DESC, last_at DESC`
     )

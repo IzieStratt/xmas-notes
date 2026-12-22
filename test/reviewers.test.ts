@@ -35,7 +35,7 @@ function d1Shim(sqlite: Database): any {
 }
 
 describe('reviewerTallies', () => {
-  test('counts human decisions only, busiest first', async () => {
+  test('counts human decisions (including anonymous notes), busiest first', async () => {
     const sqlite = new Database(':memory:')
     sqlite.run(`CREATE TABLE notes (
       id INTEGER PRIMARY KEY, status TEXT, reject_reason TEXT,
@@ -52,7 +52,7 @@ describe('reviewerTallies', () => {
     add.run('rejected', 'banned', 'UB', '2026-12-10T09:30:00Z') // ban sweep: not a review
     add.run('approved', null, 'demo', '2026-12-10T09:00:00Z') // demo auto-approval
     add.run('pending', null, null, null)
-    // Anonymous-note reviews never count towards the leaderboard.
+    // Anonymous-note reviews count for reviewers.
     sqlite
       .prepare(
         'INSERT INTO notes (status, reject_reason, reviewed_by, reviewed_at, anonymous) VALUES (?, ?, ?, ?, 1)'
@@ -61,7 +61,7 @@ describe('reviewerTallies', () => {
 
     const tallies = await reviewerTallies(d1Shim(sqlite))
     expect(tallies.map((t) => [t.user_id, t.approved, t.rejected, t.total])).toEqual([
-      ['UA', 3, 1, 4],
+      ['UA', 4, 1, 5],
       ['UB', 0, 1, 1],
     ])
   })

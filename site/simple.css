@@ -204,6 +204,27 @@ h1 { margin: 0.5rem 0 0; font-size: clamp(2.5rem, 6vw, 3rem); line-height: 1.05;
 .loading { color: var(--muted); font-size: 1.25rem; }
 
 /* --- leaderboard --- */
+.lb-toggle {
+  display: inline-flex;
+  gap: 0.2rem;
+  margin-top: 0.9rem;
+  padding: 0.2rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--panel);
+}
+.lb-toggle-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.95rem;
+  font-weight: 600;
+  padding: 0.35rem 0.75rem;
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+.lb-toggle-btn:hover { color: var(--text); }
+.lb-toggle-btn.active { background: var(--bg); color: var(--accent); box-shadow: 0 0 0 1px var(--line); }
 .lb { margin-top: 1.5rem; border-top: 1px solid var(--line); }
 .lb-row {
   display: grid;

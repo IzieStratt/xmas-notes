@@ -731,11 +731,10 @@ export async function statusCounts(db: D1Database): Promise<Record<string, numbe
 }
 
 // Who reviewed what. Only human decisions count: demo auto-approvals are
-// signed 'demo', a ban's sweep of someone's notes is signed by the admin but
-// was never a review, and anonymous notes are left out of the leaderboard
-// completely. An approved note keeps its reviewer when it is later sent,
-// withdrawn or cancelled by an opt-out, so those still count as that
-// reviewer's approval.
+// signed 'demo', and a ban's sweep of someone's notes is signed by the admin
+// but was never a review. Anonymous-note reviews DO count for reviewers.
+// An approved note keeps its reviewer when it is later sent, withdrawn or
+// cancelled by an opt-out, so those still count as that reviewer's approval.
 export interface ReviewerTally {
   user_id: string
   approved: number
@@ -754,7 +753,6 @@ export async function reviewerTallies(db: D1Database): Promise<ReviewerTally[]> 
          MAX(reviewed_at) AS last_at
        FROM notes
        WHERE reviewed_by IS NOT NULL AND reviewed_by NOT IN ('demo', 'ai', 'bulk', 'system')
-         AND anonymous = 0
          AND NOT (status = 'rejected' AND reject_reason = 'banned')
        GROUP BY reviewed_by
        ORDER BY total DESC, last_at DESC`

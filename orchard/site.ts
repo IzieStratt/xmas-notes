@@ -18,7 +18,7 @@ import { ensurePerson, getPerson, setIsAdmin } from '../src/people'
 import { clearReviewerCache, isAdmin, isOwner } from '../src/roles'
 import { openDm, postMessage } from '../src/slack'
 import { runApprove, runReject, runRetract } from '../src/flow-review'
-import { runBan, runUnban } from '../src/admin'
+import { runBan, runUnban, senderTallies } from '../src/admin'
 import { runOptOut, runOptIn } from '../src/flow-optout'
 import {
   bulkGroupStatusLabel,
@@ -313,27 +313,34 @@ async function computePublicStats(env: Env): Promise<Record<string, unknown>> {
   else if (!Number.isNaN(openAt) && now < openAt) phase = 'upcoming'
   else if (!Number.isNaN(closeAt) && now >= closeAt) phase = 'closed'
   const tallies = await reviewerTallies(db)
-  const leaderboard = await Promise.all(
-    tallies.map(async (t) => {
-      let name = ''
-      try {
-        const row = await db
-          .prepare('SELECT display, real, name FROM user_names WHERE user_id = ?1')
-          .bind(t.user_id)
-          .first<{ display?: string; real?: string; name?: string }>()
-        name = row?.display?.trim() || row?.real?.trim() || row?.name?.trim() || ''
-      } catch {
-        // the page still has the id and Cachet can fill the name in
-      }
-      return {
-        userId: t.user_id,
-        name: name || 'a reviewer',
-        total: t.total,
-        approved: t.approved,
-        rejected: t.rejected,
-      }
-    })
-  )
+  const sendersBoard = await senderTallies(db)
+  const names = new Map<string, string>()
+  try {
+    const rows = await db
+      .prepare('SELECT user_id, display, real, name FROM user_names')
+      .all<{ user_id: string; display?: string; real?: string; name?: string }>()
+    for (const row of rows.results ?? []) {
+      const plain = row.display?.trim() || row.real?.trim() || row.name?.trim() || ''
+      if (plain) names.set(row.user_id, plain)
+    }
+  } catch {
+    // fall back to ids; Cachet fills names in the browser
+  }
+  const leaderboard = tallies.map((t) => ({
+    userId: t.user_id,
+    name: names.get(t.user_id) || 'a reviewer',
+    total: t.total,
+    approved: t.approved,
+    rejected: t.rejected,
+  }))
+  const senderLeaderboard = sendersBoard.map((t) => ({
+    userId: t.user_id,
+    name: names.get(t.user_id) || 'a sender',
+    total: t.total,
+    approved: t.approved,
+    pending: t.pending,
+    sent: t.sent,
+  }))
   return {
     counts: by,
     total,
@@ -344,6 +351,7 @@ async function computePublicStats(env: Env): Promise<Record<string, unknown>> {
     senders: senders?.n ?? 0,
     recipients: recipients?.n ?? 0,
     leaderboard,
+    senderLeaderboard,
     daily,
     schedule: {
       phase,
