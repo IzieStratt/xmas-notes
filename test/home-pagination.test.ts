@@ -6,8 +6,8 @@ import { homeBlocks } from '../src/home'
 import { clearReviewerCache } from '../src/roles'
 import { clearSettingsCache } from '../src/settings'
 
-const SENDER = 'USENDER001'
-const RECIPIENT = 'URECIP001'
+const SENDER = 'UPAGESEND1'
+const RECIPIENT = 'UPAGEREC1'
 
 function d1Shim(sqlite: Database): any {
   const make = (sql: string, params: unknown[] = []): any => ({
