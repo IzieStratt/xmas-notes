@@ -443,13 +443,24 @@ export async function countRecipientTotal(
 export async function listSenderNotes(
   db: D1Database,
   senderId: string,
-  limit = 10
+  limit = 10,
+  offset = 0
 ): Promise<Note[]> {
   const rows = await db
-    .prepare('SELECT * FROM notes WHERE sender_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2')
-    .bind(senderId, limit)
+    .prepare(
+      'SELECT * FROM notes WHERE sender_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3'
+    )
+    .bind(senderId, limit, offset)
     .all<Note>()
   return rows.results ?? []
+}
+
+export async function countSenderNotes(db: D1Database, senderId: string): Promise<number> {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS n FROM notes WHERE sender_id = ?1')
+    .bind(senderId)
+    .first<{ n: number }>()
+  return row?.n ?? 0
 }
 
 // Pending notes whose card never reached the review channel (the post failed

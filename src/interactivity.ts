@@ -275,6 +275,11 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return runDemoToggle(env, actor, true, modalId)
     case 'admin_demo_off':
       return runDemoToggle(env, actor, false, modalId)
+    case 'home_notes_page': {
+      const wantedPage = Math.max(1, Number.parseInt(String(action.value ?? '1'), 10) || 1)
+      await republishHome(env, actor, 'notes', wantedPage)
+      return
+    }
     case 'home_tab_notes':
     case 'home_tab_admin': {
       const wanted = actionId === 'home_tab_admin' ? 'admin' : 'notes'

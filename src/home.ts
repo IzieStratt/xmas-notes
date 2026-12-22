@@ -6,7 +6,7 @@ import { actions, button, context, divider, header, section, sectionFields, type
 import { demoState, inDemo, nowFor, virtualNow } from './demo'
 import { escapeNames } from './escape'
 import { M, fmt } from './messages'
-import { listSenderNotes, oldestPendingCard, statusCounts, type Note } from './notes'
+import { countSenderNotes, listSenderNotes, oldestPendingCard, statusCounts, type Note } from './notes'
 import { countOptedOut, ensurePerson, type Person } from './people'
 import { previewText } from './render'
 import { canReview, isAdmin } from './roles'
@@ -280,10 +280,13 @@ async function adminPage(env: Env): Promise<Block[]> {
   ]
 }
 
+const NOTES_PAGE_SIZE = 20
+
 export async function homeBlocks(
   env: Env,
   userId: string,
-  page?: HomePage
+  page?: HomePage,
+  notesPage = 1
 ): Promise<Block[]> {
   const { person } = await ensurePerson(env.DB, userId)
   const admin = isAdmin(env, person)
@@ -336,10 +339,29 @@ export async function homeBlocks(
 
   const allowWithdraw = isOn((await allSettings(env.DB)).allow_withdraw)
   const allowEdit = (await editClosedReason(env, person)) === null
-  const notes = await listSenderNotes(env.DB, userId, 10)
+  const totalNotes = await countSenderNotes(env.DB, userId)
+  const totalPages = Math.max(1, Math.ceil(totalNotes / NOTES_PAGE_SIZE))
+  const currentPage = Math.min(Math.max(1, Math.floor(notesPage) || 1), totalPages)
+  const notes = await listSenderNotes(
+    env.DB,
+    userId,
+    NOTES_PAGE_SIZE,
+    (currentPage - 1) * NOTES_PAGE_SIZE
+  )
   if (notes.length === 0) {
     blocks.push(section(M.homeNoNotes))
   } else {
+    blocks.push(
+      context(
+        fmt(M.homeNotesPageInfo, {
+          from: (currentPage - 1) * NOTES_PAGE_SIZE + 1,
+          to: (currentPage - 1) * NOTES_PAGE_SIZE + notes.length,
+          total: totalNotes,
+          page: currentPage,
+          pages: totalPages,
+        })
+      )
+    )
     const imagesByNote = await imageUrlsForNotes(
       env,
       notes.map((n) => n.id)
@@ -397,6 +419,28 @@ export async function homeBlocks(
       }
       if (buttons.length > 0) blocks.push(actions(...buttons))
     }
+    if (totalPages > 1) {
+      const pager: Block[] = []
+      if (currentPage > 1) {
+        pager.push(
+          button({
+            action_id: 'home_notes_page',
+            text: M.homeNotesPrev,
+            value: String(currentPage - 1),
+          })
+        )
+      }
+      if (currentPage < totalPages) {
+        pager.push(
+          button({
+            action_id: 'home_notes_page',
+            text: M.homeNotesNext,
+            value: String(currentPage + 1),
+          })
+        )
+      }
+      if (pager.length > 0) blocks.push(actions(...pager))
+    }
   }
 
   blocks.push(...aiPrefBlocks(person))
@@ -414,8 +458,13 @@ export async function homeBlocks(
   return blocks
 }
 
-export async function republishHome(env: Env, userId: string, page?: HomePage): Promise<void> {
-  await publishHome(env, userId, await homeBlocks(env, userId, page))
+export async function republishHome(
+  env: Env,
+  userId: string,
+  page?: HomePage,
+  notesPage = 1
+): Promise<void> {
+  await publishHome(env, userId, await homeBlocks(env, userId, page, notesPage))
 }
 
 // When an admin changes a user-list setting (bulk access or sender allow-list),
