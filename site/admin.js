@@ -833,6 +833,22 @@
             <label class="field"><span>Auto-reject min badness (1–10)</span><input class="input" type="number" min="1" max="10" name="ai_auto_reject_min" value="${esc(s.ai_auto_reject_min || '9')}"></label>
           </div>
         </div>
+        <div class="card panel">
+          <div class="panel-head"><div><h2>Channel ping</h2><p class="muted small">How the bot pings the #xmas-notes channel when you send one from here or the app home.</p></div></div>
+          <div class="settings-grid">
+            <label class="field"><span>Ping</span><select class="input" name="ping_mention">
+              <option value=""${s.ping_mention === '' ? ' selected' : ''}>no @ping — message only</option>
+              <option value="channel"${s.ping_mention !== '' && s.ping_mention !== 'here' ? ' selected' : ''}>@channel — everyone in the channel</option>
+              <option value="here"${s.ping_mention === 'here' ? ' selected' : ''}>@here — active members only</option>
+            </select></label>
+            <label class="field"><span>Ping style</span><select class="input" name="ping_style">
+              <option value="inline"${s.ping_style !== 'separate' ? ' selected' : ''}>built into the message text</option>
+              <option value="separate"${s.ping_style === 'separate' ? ' selected' : ''}>a separate @ping after the message</option>
+            </select></label>
+            <label class="check-row"><input type="checkbox" name="ping_thread_emoji" ${s.ping_thread_emoji === '1' ? 'checked' : ''}><span>send a :thread: emoji line after the message</span></label>
+          </div>
+          <div class="form-actions"><button class="btn btn-secondary" type="button" id="send-ping-btn">Send a ping…</button></div>
+        </div>
         <div class="form-actions"><button class="btn btn-primary" type="submit">Save settings</button></div>
       </form>`
   }
@@ -860,11 +876,48 @@
         body[key] = Number(fd.get(key))
       }
       body.ai_model = String(fd.get('ai_model') || '')
+      body.ping_mention = String(fd.get('ping_mention') || '')
+      body.ping_style = String(fd.get('ping_style') || 'inline')
+      body.ping_thread_emoji = fd.get('ping_thread_emoji') ? '1' : '0'
       const btn = form.querySelector('button[type=submit]')
       btn.disabled = true; btn.textContent = 'Saving…'
       try { await post('/admin/api/settings', body); toast('Settings saved'); await reload() }
       catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Save settings' }
     })
+    const pingBtn = document.getElementById('send-ping-btn')
+    if (pingBtn) {
+      pingBtn.addEventListener('click', () => {
+        // The test ping uses the format exactly as set on this page, saved or not.
+        const mention = form.querySelector('[name="ping_mention"]').value
+        const style = form.querySelector('[name="ping_style"]').value
+        const threadEmoji = form.querySelector('[name="ping_thread_emoji"]').checked
+        openModal({
+          title: 'Send a ping to #xmas-notes',
+          html: `<label class="field"><span>Message</span><textarea class="input" id="ping-message" rows="5" maxlength="2000" placeholder="what should the channel hear?"></textarea><small class="hint">posted as the bot, exactly as written. the ping format follows the settings on this page.</small></label>`,
+          actions: [
+            {
+              label: 'Send ping',
+              cls: 'btn-primary',
+              onClick: async (card) => {
+                const btn = card.querySelector('[data-modal-action="0"]')
+                const text = String(card.querySelector('#ping-message').value || '').trim()
+                if (!text) { toast('Write a message to send.', true); return }
+                btn.disabled = true; btn.textContent = 'Sending…'
+                try {
+                  const r = await post('/admin/api/ping', { message: text, mention, style, threadEmoji })
+                  toast(r.messages > 1 ? `Ping sent — ${r.messages} messages in #xmas-notes` : 'Ping sent to #xmas-notes')
+                  closeModal()
+                } catch (err) {
+                  toast(err.message, true)
+                  btn.disabled = false; btn.textContent = 'Send ping'
+                }
+              },
+            },
+          ],
+          onMount(card) { card.querySelector('#ping-message').focus() },
+        })
+      })
+    }
   }
 
   function viewActivity(d) {

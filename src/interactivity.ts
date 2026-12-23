@@ -73,6 +73,7 @@ import {
 import { runThanks } from './flow-thanks'
 import { openWithdrawModal, submitWithdraw } from './flow-withdraw'
 import { openEditModal, submitEdit } from './flow-edit'
+import { adminPingModal, submitAdminPing } from './ping'
 import { parseReviewValue } from './cards'
 import { ensurePerson, setAiOptIn, setHomeTab } from './people'
 import { canReview, isAdmin } from './roles'
@@ -224,6 +225,8 @@ async function dispatchAction(env: Env, payload: any): Promise<void> {
       return runDmRetract(env, actor, Number(action.value), payload.channel?.id)
     case 'admin_dm_edit':
       return openView(env, actor, await adminDmEditModal(env, Number(action.value)), trigger)
+    case 'admin_ping':
+      return openView(env, actor, await adminPingModal(env), trigger)
     case 'admin_stats_canvas':
       return runStatsCanvas(env, actor)
     // The value carries the note id and a tag of the text the card shows, so
@@ -332,6 +335,8 @@ async function dispatchView(
       return submitSendDmConfirm(env, payload, ctx)
     case 'admin_dm_edit':
       return submitAdminDmEdit(env, payload)
+    case 'admin_ping':
+      return submitAdminPing(env, payload)
     case 'admin_mailbox':
       return submitAdminMailbox(env, payload)
     case 'admin_erase_all':

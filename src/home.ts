@@ -273,6 +273,7 @@ async function adminPage(env: Env, person: Person): Promise<Block[]> {
       button({ action_id: 'admin_bans', text: M.adminBans }),
       button({ action_id: 'admin_opted_out', text: M.adminOptedOut }),
       button({ action_id: 'admin_send_dm', text: M.adminSendDm }),
+      button({ action_id: 'admin_ping', text: M.adminPingButton }),
       button({ action_id: 'admin_audit', text: M.adminAudit }),
       button({ action_id: 'admin_mailbox', text: M.adminMailboxes })
     ),

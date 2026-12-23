@@ -122,6 +122,10 @@
     notes: [],
     cards: [],
     selected: new Set(),
+    // Parent-friendly edits: per-note rewrite shown on the card only.
+    // The original note stays untouched everywhere else.
+    edits: {},
+    editing: null,
   }
   const STATUS_LABELS = {
     pending: 'waiting',
@@ -147,6 +151,15 @@
   function statusLabel(status) {
     return STATUS_LABELS[status] || status || 'note'
   }
+  function editOf(id) {
+    return String(state.edits[id] ?? '').trim()
+  }
+  // What this note reads as on the card: the maker's edit when there is one,
+  // otherwise the note exactly as it was sent.
+  function cardBodyOf(note) {
+    const e = editOf(note.id)
+    return e || note.body || ''
+  }
   function renderNotesList() {
     const box = el('card-notes-list')
     if (!box) return
@@ -160,7 +173,12 @@
         const checked = state.selected.has(n.id) ? ' checked' : ''
         const from = n.sender ? `<span class="card-note-to">from ${esc(n.sender)}</span>` : ''
         const anon = n.anonymous ? ' <span class="card-note-status">anon</span>' : ''
-        return `<label class="card-note-row"><input type="checkbox" data-note-id="${esc(n.id)}"${checked}><span class="card-note-main"><span class="card-note-meta">${from}${anon}<span class="card-note-status ${live ? 'is-live' : 'is-off'}">${esc(statusLabel(n.status))}</span></span><span class="card-note-body">${esc(n.body || '')}</span></span></label>`
+        const edited =
+          editOf(n.id) && editOf(n.id) !== (n.body || '')
+            ? ' <span class="card-note-status is-edit">edited for the card</span>'
+            : ''
+        const editing = state.editing === n.id
+        return `<div class="card-note-row"><label class="card-note-main"><input type="checkbox" data-note-id="${esc(n.id)}"${checked}><span class="card-note-text"><span class="card-note-meta">${from}${anon}${edited}<span class="card-note-status ${live ? 'is-live' : 'is-off'}">${esc(statusLabel(n.status))}</span></span><span class="card-note-body">${esc(n.body || '')}</span></span></label><button type="button" class="btn-mini card-note-edit-btn" data-note-edit="${esc(n.id)}">${editing ? 'done' : 'edit'}</button></div>${editing ? `<div class="card-note-editor"><textarea data-note-text="${esc(n.id)}" maxlength="2000" rows="4" placeholder="write how this note should read on your card…">${esc(editOf(n.id) || n.body || '')}</textarea><small>only changes this card — the note itself stays as it was sent.</small></div>` : ''}`
       })
       .join('')
     box.querySelectorAll('input[data-note-id]').forEach((input) => {
@@ -169,6 +187,20 @@
         if (input.checked) state.selected.add(id)
         else state.selected.delete(id)
         updateCounts()
+        renderPreview()
+      })
+    })
+    box.querySelectorAll('button[data-note-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = Number(btn.getAttribute('data-note-edit'))
+        state.editing = state.editing === id ? null : id
+        renderNotesList()
+      })
+    })
+    box.querySelectorAll('textarea[data-note-text]').forEach((area) => {
+      area.addEventListener('input', () => {
+        const id = Number(area.getAttribute('data-note-text'))
+        state.edits[id] = area.value
         renderPreview()
       })
     })
@@ -238,7 +270,8 @@
   function renderPreview() {
     const preview = el('card-preview')
     if (!preview) return
-    const notes = selectedNotes()
+    // The preview shows the card text, so an edit for the card shows here too.
+    const notes = selectedNotes().map((n) => ({ ...n, body: cardBodyOf(n) }))
     const styleId = el('opt-style') ? el('opt-style').value : 'classic'
     const style = STYLE_PREVIEW[styleId] || STYLE_PREVIEW.classic
     const paper = el('opt-paper') ? el('opt-paper').value : 'a4'
@@ -418,6 +451,13 @@
     }
     const notes = selectedNotes()
     if (notes.length === 0) return showError('pick at least one received note to put on your card.')
+    // Only notes whose card text was actually rewritten travel as edits; the
+    // rest go exactly as they were sent.
+    const noteTexts = {}
+    for (const n of notes) {
+      const e = editOf(n.id)
+      if (e && e !== (n.body || '')) noteTexts[n.id] = e
+    }
     const options = {
       paper: el('opt-paper')?.value === 'a5' ? 'a5' : 'a4',
       style: el('opt-style')?.value || 'classic',
@@ -439,7 +479,7 @@
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ noteIds: notes.map((n) => n.id), options }),
+        body: JSON.stringify({ noteIds: notes.map((n) => n.id), options, noteTexts }),
       })
       if (res.status === 401) return bounceToLogin()
       const data = await res.json().catch(() => ({}))
