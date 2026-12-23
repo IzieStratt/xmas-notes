@@ -35,6 +35,12 @@ const DEFAULTS: Record<string, string> = {
   nudge_close_for: '',
   users_cursor: '',
   bulk_access: '',
+  // Admin channel ping format: which @ping to use, whether it rides in the
+  // message text or posts separately, and whether a :thread: emoji line
+  // follows the message.
+  ping_mention: 'channel',
+  ping_style: 'inline',
+  ping_thread_emoji: '0',
   public_url: 'https://xmas.dino.icu',
   ai_review_enabled: '1',
   ai_model: 'mistralai/mistral-nemo',

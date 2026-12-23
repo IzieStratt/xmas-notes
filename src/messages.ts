@@ -413,6 +413,28 @@ const DRAFTS = {
   senderLeaderboardTotal: '{total} notes from {people} senders: {approved} approved, {pending} waiting, {sent} sent.',
   errNotAdmin: "You're not an admin.",
 
+  // --- admin: channel ping ---
+  adminPingButton: 'Ping the channel',
+  pingModalTitle: 'Channel ping',
+  pingIntro:
+    'Posts to the main public channel as the bot, exactly as written. The format below is remembered for next time.',
+  pingMessageLabel: 'Message',
+  pingMentionLabel: 'Ping',
+  pingMentionNone: 'No @ping — message only',
+  pingMentionChannel: '@channel — everyone in the channel',
+  pingMentionHere: '@here — active members only',
+  pingStyleLabel: 'Ping style',
+  pingStyleInline: 'Built into the message text',
+  pingStyleSeparate: 'A separate @ping after the message',
+  pingEmojiLabel: 'After the message',
+  pingEmojiOn: 'Send a :thread: emoji line',
+  pingEmojiOff: 'Nothing extra',
+  pingErrEmpty: 'Write a message to send.',
+  pingErrTooLong: 'Keep the ping under {max} characters.',
+  pingErrMention: 'That ping choice is not one of the options.',
+  pingErrStyle: 'That ping style is not one of the options.',
+  pingSend: 'Send ping',
+
   // --- admin: send DM (one person or a preset group) ---
   sendDmModalTitle: 'Send DM',
   sendDmIntro:
