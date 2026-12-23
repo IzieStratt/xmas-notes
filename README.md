@@ -98,4 +98,4 @@ As you can also see in the screenshots, there is an image of a message in the pu
 
 ## Credits 
 
-Created by [Jacob Navaratne](https://jacob.navaratne.uk/) for the [Hack Club Slack](https://hackclub.com/slack/)! Edited by [Freddie Yershon](https://yershon.dev/) with Claude. Orchard hosting thanks to [Will Kitch (@wkc)](https://github.com/WKC). With inspiration from the [hugs bot](https://github.com/heygideon/hugs-bot/), by [Gideon from Hack Club](https://gideon.sh/)! 
+Created by [Jacob Navaratne](https://jacob.navaratne.uk/) for the [Hack Club Slack](https://hackclub.com/slack/)! Edited by [Freddie Yershon](https://yershon.dev/) with Claude. Orchard hosting thanks to [Will Kitch (@wkc)](https://github.com/glimmercharger). With inspiration from the [hugs bot](https://github.com/heygideon/hugs-bot/), by [Gideon from Hack Club](https://gideon.sh/)! 
