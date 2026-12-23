@@ -1457,7 +1457,7 @@ function renderCardPage(): string {
       <p class="card-small">you'll sign in with your Slack member ID and a 6-digit code sent by the xmas notes bot. generated cards get a public random 4-digit link.</p>
     </div>
     <div class="card-art-wrap">
-      <img src="/site/card/card-3d.png" alt="3D render of a Christmas notes card" class="card-art">
+      <img src="/site/card/card-3d.png" alt="A Christmas notes card, open to show the notes inside, with the red cover beside it" class="card-art">
     </div>
   </section>
   <section class="card-info-grid">
@@ -1494,6 +1494,7 @@ function renderCardFindSlackPage(): string {
 </head>
 <body class="card-page card-find-page">
 <main class="card-page-main card-narrow">
+  <a class="card-back-link" href="/card">← about the card</a>
   <section class="card-panel card-auth-panel">
     <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
     <p class="kicker">your card maker</p>
@@ -1616,6 +1617,27 @@ function renderCardMakerPage(slackId: string): string {
         </section>
       </aside>
     </div>
+    <div id="card-mobile-bar" class="card-mobile-bar">
+      <span class="card-mobile-info"><b id="card-mobile-count">0 notes</b><span id="card-mobile-meta">A4 · classic red</span></span>
+      <button type="button" class="btn-mini card-mobile-preview-btn" id="card-mobile-preview-btn">preview</button>
+      <button type="button" class="button card-mobile-generate-btn" id="card-mobile-generate-btn">generate</button>
+    </div>
+    <div id="card-preview-modal" class="card-modal hidden" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">
+      <div class="card-modal-card" role="document">
+        <div class="card-modal-head">
+          <div>
+            <p class="card-modal-kicker">preview</p>
+            <h2 id="card-modal-title">your card</h2>
+          </div>
+          <button type="button" class="btn-mini card-modal-close" id="card-preview-close" aria-label="Close preview">close</button>
+        </div>
+        <div id="card-modal-preview" class="card-preview card-modal-preview"></div>
+        <div class="card-modal-actions">
+          <button type="button" class="button" id="card-modal-generate">generate card</button>
+        </div>
+      </div>
+    </div>
+    <div id="card-toast" class="card-toast hidden" role="status"></div>
   </div>
   ${cardCreditFooter()}
 </main>

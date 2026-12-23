@@ -11,6 +11,9 @@
     if (Number.isNaN(d.getTime())) return ''
     return d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   }
+  function el(id) {
+    return document.getElementById(id)
+  }
 
   // --- find-slack login ---
   const startForm = document.getElementById('card-start-form')
@@ -112,9 +115,6 @@
   }
   const LIVE = new Set(['pending', 'approved', 'sent'])
 
-  function el(id) {
-    return document.getElementById(id)
-  }
   function styleLabel(id) {
     return (STYLE_PREVIEW[id] || STYLE_PREVIEW.classic).label
   }
@@ -158,6 +158,7 @@
     const count = state.selected.size
     const total = state.notes.length
     if (el('card-selected-count')) el('card-selected-count').textContent = `${num(count)} of ${num(total)} selected`
+    if (el('card-mobile-count')) el('card-mobile-count').textContent = `${num(count)} selected`
   }
 
   function backNames(notes) {
@@ -204,24 +205,27 @@
     const preview = el('card-preview')
     if (!preview) return
     const notes = selectedNotes()
-    const styleId = el('opt-style')?.value || 'classic'
+    const styleId = el('opt-style') ? el('opt-style').value : 'classic'
     const style = STYLE_PREVIEW[styleId] || STYLE_PREVIEW.classic
-    const paper = el('opt-paper')?.value || 'a4'
-    const noteStyle = el('opt-notestyle')?.value || 'classic'
-    const textSize = el('opt-textsize')?.value || 'auto'
+    const paper = el('opt-paper') ? el('opt-paper').value : 'a4'
+    const noteStyle = el('opt-notestyle') ? el('opt-notestyle').value : 'classic'
+    const textSize = el('opt-textsize') ? el('opt-textsize').value : 'auto'
     const showSenders = el('opt-senders') ? el('opt-senders').checked : true
     const marks = el('opt-marks') ? el('opt-marks').checked : false
     const toName = state.user.toName || state.user.name || slackId
     const names = backNames(notes)
     const namesText = names.join(', ')
+    const metaText = `${paper.toUpperCase()} · ${style.label}`
     const meta = el('card-preview-meta')
-    if (meta) meta.textContent = `${paper.toUpperCase()} · ${style.label}`
+    if (meta) meta.textContent = metaText
+    if (el('card-modal-title')) el('card-modal-title').textContent = metaText
+    if (el('card-mobile-meta')) el('card-mobile-meta').textContent = metaText
 
     const backHtml = `<div class="card-prev-block"><div class="card-prev-caption">outside · back + front</div><div class="card-prev-page1">${marks ? '<div class="card-prev-foldmark"></div>' : ''}<div class="card-prev-back${namesText.length > 280 ? ' tiny' : namesText.length > 150 ? ' small' : ''}"><div class="card-prev-label">From:</div><div class="card-prev-names">${esc(namesText || 'no named senders')}</div><div class="card-prev-label card-prev-to">To:</div><div class="card-prev-toname">${esc(toName)}</div></div></div></div>`
 
     const [leftNotes, rightNotes] = splitForPreview(notes)
     const totalChars = notes.reduce((n, x) => n + String(x.body || '').length, 0)
-    const factor = textSize === 'small' ? 0.85 : textSize === 'large' ? 1.2 : textSize === 'medium' ? 1 : 1
+    const factor = textSize === 'small' ? 0.85 : textSize === 'large' ? 1.2 : 1
     let fs = 7.4
     if (textSize === 'auto') {
       if (totalChars > 4500) fs = 3.8
@@ -237,7 +241,10 @@
       .join('')
     const insideHtml = `<div class="card-prev-block"><div class="card-prev-caption">inside · double page</div><div class="card-prev-inside" style="background:${style.paper};border-color:${style.border};color:${style.ink};--prev-accent:${style.accent};--prev-ink:${style.ink};font-size:${fs.toFixed(2)}px">${marks ? '<div class="card-prev-foldmark inside"></div>' : ''}<div class="card-prev-cols">${insideCols}</div><div class="card-prev-inside-credit" style="color:${style.accent}">Card design by Trulle123, CC BY-SA 4.0</div></div></div>`
 
-    preview.innerHTML = backHtml + insideHtml
+    const html = backHtml + insideHtml
+    preview.innerHTML = html
+    const modalPreview = el('card-modal-preview')
+    if (modalPreview) modalPreview.innerHTML = html
   }
 
   function renderHistory(cards) {
@@ -265,6 +272,53 @@
   }
   function bounceToLogin() {
     window.location.href = '/card/find-slack'
+  }
+
+  let toastTimer = null
+  function hideToast() {
+    el('card-toast')?.classList.add('hidden')
+  }
+  function showErrorToast(message) {
+    const toast = el('card-toast')
+    if (!toast) return
+    toast.textContent = message
+    toast.classList.add('is-error')
+    toast.classList.remove('hidden')
+    clearTimeout(toastTimer)
+    toastTimer = setTimeout(hideToast, 8000)
+  }
+  function showSuccessToast(url, generation) {
+    const toast = el('card-toast')
+    if (!toast) return
+    toast.innerHTML = ''
+    toast.classList.remove('is-error')
+    const span = document.createElement('span')
+    span.textContent = `card #${generation} is ready`
+    const link = document.createElement('a')
+    link.href = url
+    link.target = '_blank'
+    link.rel = 'noopener'
+    link.textContent = 'open PDF ↗'
+    toast.appendChild(span)
+    toast.appendChild(link)
+    toast.classList.remove('hidden')
+    clearTimeout(toastTimer)
+    toastTimer = setTimeout(hideToast, 15000)
+  }
+
+  function openPreviewModal() {
+    const modal = el('card-preview-modal')
+    if (!modal) return
+    renderPreview()
+    modal.classList.remove('hidden')
+    body.classList.add('card-modal-open')
+    el('card-preview-close')?.focus()
+  }
+  function closePreviewModal() {
+    const modal = el('card-preview-modal')
+    if (!modal) return
+    modal.classList.add('hidden')
+    body.classList.remove('card-modal-open')
   }
 
   async function loadCard() {
@@ -298,21 +352,26 @@
     state.selected = new Set(state.notes.map((n) => n.id))
     renderAll()
   })
-  ;(function () {
-    const none = el('card-select-none')
-    if (!none) return
-    none.addEventListener('click', () => {
-      state.selected = new Set()
-      renderAll()
-    })
-  })()
+  el('card-select-none')?.addEventListener('click', () => {
+    state.selected = new Set()
+    renderAll()
+  })
   ;['opt-style', 'opt-notestyle', 'opt-textsize', 'opt-order', 'opt-paper', 'opt-resolution', 'opt-marks', 'opt-senders'].forEach((id) => {
     el(id)?.addEventListener('input', () => renderPreview())
     el(id)?.addEventListener('change', () => renderPreview())
   })
 
-  el('card-generate-btn')?.addEventListener('click', async () => {
-    const btn = el('card-generate-btn')
+  el('card-mobile-preview-btn')?.addEventListener('click', openPreviewModal)
+  el('card-preview-close')?.addEventListener('click', closePreviewModal)
+  el('card-preview-modal')?.addEventListener('click', (e) => {
+    if (e.target === el('card-preview-modal')) closePreviewModal()
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closePreviewModal()
+  })
+
+  async function generateCard() {
+    const buttons = [el('card-generate-btn'), el('card-modal-generate'), el('card-mobile-generate-btn')].filter(Boolean)
     const msg = el('card-export-message')
     const result = el('card-result')
     function showError(text) {
@@ -321,6 +380,7 @@
         msg.classList.remove('hidden')
       }
       result?.classList.add('hidden')
+      showErrorToast(text)
     }
     const notes = selectedNotes()
     if (notes.length === 0) return showError('pick at least one received note to put on your card.')
@@ -333,8 +393,11 @@
       foldMarks: el('opt-marks') ? el('opt-marks').checked : false,
       resolution: Number(el('opt-resolution')?.value) || 300,
     }
-    btn.disabled = true
-    btn.textContent = 'generating…'
+    const labels = new Map(buttons.map((b) => [b, b.textContent]))
+    buttons.forEach((b) => {
+      b.disabled = true
+      b.textContent = 'generating…'
+    })
     msg?.classList.add('hidden')
     result?.classList.add('hidden')
     try {
@@ -349,24 +412,34 @@
       if (!res.ok || !data.ok) throw new Error(data.error || 'could not generate your card')
       state.cards = [data.card, ...(state.cards || [])]
       renderHistory(state.cards)
-      result.innerHTML = ''
-      result.classList.remove('hidden')
-      const label = document.createElement('span')
-      label.textContent = 'your card is ready: '
-      result.appendChild(label)
-      const link = document.createElement('a')
-      link.href = data.url
-      link.target = '_blank'
-      link.rel = 'noopener'
-      link.textContent = `open card #${data.generation} (PDF)`
-      result.appendChild(link)
+      closePreviewModal()
+      if (result) {
+        result.innerHTML = ''
+        result.classList.remove('hidden')
+        const label = document.createElement('span')
+        label.textContent = 'your card is ready: '
+        result.appendChild(label)
+        const link = document.createElement('a')
+        link.href = data.url
+        link.target = '_blank'
+        link.rel = 'noopener'
+        link.textContent = `open card #${data.generation} (PDF)`
+        result.appendChild(link)
+      }
+      showSuccessToast(data.url, data.generation)
     } catch (err) {
       showError(err.message || 'could not generate your card')
     } finally {
-      btn.disabled = false
-      btn.textContent = 'generate card'
+      buttons.forEach((b) => {
+        b.disabled = false
+        b.textContent = labels.get(b) || 'generate card'
+      })
     }
-  })
+  }
+
+  el('card-generate-btn')?.addEventListener('click', generateCard)
+  el('card-modal-generate')?.addEventListener('click', generateCard)
+  el('card-mobile-generate-btn')?.addEventListener('click', generateCard)
 
   el('card-logout-btn')?.addEventListener('click', async () => {
     await fetch('/api/card/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {})
