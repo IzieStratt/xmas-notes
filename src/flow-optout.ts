@@ -24,7 +24,7 @@ import {
   type NoteStatus,
 } from './notes'
 import { ensurePerson, getPerson, setOptedOut } from './people'
-import { openDm, postMessage, updateMessage } from './slack'
+import { openDm, postMessage } from './slack'
 import { userDisplayMrkdwn, userTz } from './users'
 
 export function optOutWarnModal(): Record<string, unknown> {

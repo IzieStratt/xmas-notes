@@ -131,7 +131,7 @@ export async function cronStalled(db: D1Database, now = Date.now()): Promise<boo
 // deploy posts a short Orchard deployment line with the queue as it stands.
 // Recorded before posting so it appears once, never every minute.
 
-async function announceUp(env: Env, now: Date): Promise<void> {
+async function announceUp(env: Env, _now: Date): Promise<void> {
   const settings = await allSettings(env.DB)
   const bootAt = settings.orchard_boot_at ?? ''
   if (!bootAt || settings.orchard_boot_announced === bootAt) return
@@ -488,7 +488,7 @@ export async function scheduleChristmas(
 
 export async function deliverAll(
   env: Env,
-  now: Date,
+  _now: Date,
   budget: CronBudget = { left: 36 }
 ): Promise<void> {
   // Demo notes are judged on the rehearsal clock, everything else on real

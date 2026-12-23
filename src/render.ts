@@ -2,7 +2,7 @@
 // through renderBody, so reviewers approve exactly what lands.
 
 import { escapeBody, snippet } from './escape'
-import { SECTION_MAX, context, section, type Block } from './blocks'
+import { SECTION_MAX, section, type Block } from './blocks'
 
 const QUOTE = '> '
 

@@ -58,8 +58,7 @@ function setup() {
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input)
     const method = url.split('/api/')[1]?.split('?')[0] ?? url
-    const isGet = !init?.method || init.method === 'GET'
-    const body = init?.body
+        const body = init?.body
       ? JSON.parse(String(init.body))
       : Object.fromEntries(new URL(url).searchParams)
     calls.push({ method, body, url })

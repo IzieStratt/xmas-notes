@@ -1090,11 +1090,188 @@ async function computePublicStats(env: Env): Promise<Record<string, unknown>> {
       phase,
       submissionsOpen: s.submissions_open ?? '',
       submissionsClose: s.submissions_close ?? '',
+      adminClose: s.admin_close ?? '',
       reviewClose: s.review_close ?? '',
       headsUpAt: s.heads_up_at ?? '',
       deliveryDay: '2026-12-25',
     },
     generatedAt: new Date().toISOString(),
+  }
+}
+
+// --- admin delivery tracking ---
+// How the Christmas send is going: how many notes have landed, how many are
+// still waiting, whether anything is overdue or failing, and how many
+// recipients pressed the thank-you button. Admin dashboard only.
+
+export interface DeliverySummary {
+  sent: number
+  sentToday: number
+  waiting: number
+  overdue: number
+  thanks: number
+  failed24h: number
+  daily: { day: string; n: number }[]
+  recent: {
+    id: number
+    recipient_id: string
+    recipient_label: string
+    sender_id: string
+    sender_label: string
+    anonymous: number
+    sent_at: string | null
+    thanked_at: string | null
+  }[]
+}
+
+export async function computeDeliveries(env: Env): Promise<DeliverySummary> {
+  const db = env.DB
+  const empty: DeliverySummary = {
+    sent: 0,
+    sentToday: 0,
+    waiting: 0,
+    overdue: 0,
+    thanks: 0,
+    failed24h: 0,
+    daily: [],
+    recent: [],
+  }
+  try {
+    const dayStart = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`
+    const since24h = new Date(Date.now() - 24 * 3600_000).toISOString()
+    const since7d = new Date(Date.now() - 6 * 86400_000).toISOString().slice(0, 10)
+    const [sent, sentToday, waiting, overdue, thanks, failed, dailyRows, recent] = await Promise.all([
+      db.prepare("SELECT COUNT(*) AS n FROM notes WHERE demo = 0 AND status = 'sent'").first<{ n: number }>(),
+      db
+        .prepare("SELECT COUNT(*) AS n FROM notes WHERE demo = 0 AND status = 'sent' AND sent_at >= ?1")
+        .bind(dayStart)
+        .first<{ n: number }>(),
+      db.prepare("SELECT COUNT(*) AS n FROM notes WHERE demo = 0 AND status = 'approved'").first<{ n: number }>(),
+      db
+        .prepare("SELECT COUNT(*) AS n FROM notes WHERE demo = 0 AND status = 'approved' AND send_at <= ?1")
+        .bind(nowIso())
+        .first<{ n: number }>(),
+      db
+        .prepare("SELECT COUNT(*) AS n FROM notes WHERE demo = 0 AND status = 'sent' AND thanked_at IS NOT NULL")
+        .first<{ n: number }>(),
+      db
+        .prepare("SELECT COUNT(*) AS n FROM debug_log WHERE what = 'deliver failed' AND at >= ?1")
+        .bind(since24h)
+        .first<{ n: number }>(),
+      db
+        .prepare(
+          "SELECT substr(sent_at, 1, 10) AS day, COUNT(*) AS n FROM notes WHERE demo = 0 AND status = 'sent' AND sent_at >= ?1 GROUP BY substr(sent_at, 1, 10)"
+        )
+        .bind(`${since7d}T00:00:00.000Z`)
+        .all<{ day: string; n: number }>(),
+      db
+        .prepare(
+          `SELECT n.id, n.recipient_id, n.sender_id, n.anonymous, n.sent_at, n.thanked_at,
+             r.name AS recipient_name, r.display AS recipient_display, r.real AS recipient_real,
+             s.name AS sender_name, s.display AS sender_display, s.real AS sender_real
+           FROM notes n
+           LEFT JOIN user_names r ON r.user_id = n.recipient_id
+           LEFT JOIN user_names s ON s.user_id = n.sender_id
+           WHERE n.demo = 0 AND n.status = 'sent' AND n.recipient_id <> ?1
+           ORDER BY n.sent_at DESC NULLS LAST, n.id DESC LIMIT 15`
+        )
+        .bind('')
+        .all<Record<string, unknown>>(),
+    ])
+    const count = (row: { n?: number } | null) => Number(row?.n ?? 0)
+    const dailyMap = new Map(((dailyRows.results ?? []) as { day: string; n: number }[]).map((r) => [r.day, r.n]))
+    const daily: { day: string; n: number }[] = []
+    for (let i = 6; i >= 0; i--) {
+      const day = new Date(Date.now() - i * 86400_000).toISOString().slice(0, 10)
+      daily.push({ day, n: dailyMap.get(day) ?? 0 })
+    }
+    return {
+      sent: count(sent),
+      sentToday: count(sentToday),
+      waiting: count(waiting),
+      overdue: count(overdue),
+      thanks: count(thanks),
+      failed24h: count(failed),
+      daily,
+      recent: (recent.results ?? []).map((row) => ({
+        id: Number(row.id),
+        recipient_id: String(row.recipient_id ?? ''),
+        recipient_label: nameOf(row, 'recipient', 'recipient_id'),
+        sender_id: String(row.sender_id ?? ''),
+        sender_label: nameOf(row, 'sender', 'sender_id'),
+        anonymous: Number(row.anonymous ?? 0),
+        sent_at: (row.sent_at as string) ?? null,
+        thanked_at: (row.thanked_at as string) ?? null,
+      })),
+    }
+  } catch (err) {
+    // The dashboard must still render if one of these queries fails.
+    console.error('delivery summary failed', String(err))
+    return empty
+  }
+}
+
+// --- admin card-site tracking ---
+// What the public card maker has produced: how many PDFs and how many
+// different people, plus the most recent generations.
+
+export interface CardsSummary {
+  generations: number
+  makers: number
+  recent: {
+    id: number
+    user_id: string
+    user_label: string
+    generation: string
+    to_name: string
+    options: Record<string, unknown>
+    created_at: string
+  }[]
+}
+
+export async function computeCards(env: Env): Promise<CardsSummary> {
+  const empty: CardsSummary = { generations: 0, makers: 0, recent: [] }
+  try {
+    const [totals, recent] = await Promise.all([
+      env.DB
+        .prepare(
+          'SELECT COUNT(*) AS n, COUNT(DISTINCT user_id) AS makers FROM card_generations'
+        )
+        .first<{ n: number; makers: number }>(),
+      env.DB
+        .prepare(
+          `SELECT g.id, g.user_id, g.generation, g.to_name, g.options_json, g.created_at,
+             u.name AS user_name, u.display AS user_display, u.real AS user_real
+           FROM card_generations g
+           LEFT JOIN user_names u ON u.user_id = g.user_id
+           ORDER BY g.id DESC LIMIT 20`
+        )
+        .all<Record<string, unknown>>(),
+    ])
+    return {
+      generations: Number(totals?.n ?? 0),
+      makers: Number(totals?.makers ?? 0),
+      recent: (recent.results ?? []).map((row) => {
+        let options: Record<string, unknown> = {}
+        try {
+          options = JSON.parse(String(row.options_json ?? '{}'))
+        } catch {
+          options = {}
+        }
+        return {
+          id: Number(row.id),
+          user_id: String(row.user_id ?? ''),
+          user_label: nameOf(row, 'user', 'user_id'),
+          generation: String(row.generation ?? ''),
+          to_name: String(row.to_name ?? ''),
+          options: options as Record<string, unknown>,
+          created_at: String(row.created_at ?? ''),
+        }
+      }),
+    }
+  } catch (err) {
+    console.error('cards summary failed', String(err))
+    return empty
   }
 }
 
@@ -1169,7 +1346,7 @@ function nameOf(row: Record<string, unknown>, prefix: string, idKey: string): st
 async function adminData(env: Env, session: SessionInfo): Promise<Record<string, unknown>> {
   // Same rule as the review channel: nobody reads their own surprise. Notes
   // addressed to the admin who is looking are left out of the list.
-  const [stats, orchard, settings, notes, people, groups, audit, debug, me] = await Promise.all([
+  const [stats, orchard, settings, notes, people, groups, audit, debug, me, deliveries, cards] = await Promise.all([
     computePublicStats(env),
     orchardStats(env),
     allSettings(env.DB),
@@ -1200,6 +1377,8 @@ async function adminData(env: Env, session: SessionInfo): Promise<Record<string,
       .prepare('SELECT name, display, real FROM user_names WHERE user_id = ?1')
       .bind(session.userId)
       .first<Record<string, unknown>>(),
+    computeDeliveries(env),
+    computeCards(env),
   ])
   const noteRows = (notes.results ?? []).map((n) => ({
     ...n,
@@ -1224,6 +1403,8 @@ async function adminData(env: Env, session: SessionInfo): Promise<Record<string,
     bulkGroups: groups.map((g) => ({ ...g, statusLabel: bulkGroupStatusLabel(g) })),
     audit: audit ?? [],
     debug: debug.results ?? [],
+    deliveries,
+    cards,
     generatedAt: nowIso(),
   }
 }
@@ -1239,6 +1420,8 @@ const BOOL_SETTINGS = [
   'ai_review_enabled',
 ] as const
 const TIME_SETTINGS = ['submissions_open', 'submissions_close', 'review_close', 'heads_up_at'] as const
+// admin_close is optional: an empty value clears the admins-only extension.
+const OPTIONAL_TIME_SETTINGS = ['admin_close'] as const
 const CAP_SETTINGS = ['cap_pair', 'cap_sender', 'cap_recipient'] as const
 const LIST_SETTINGS = ['sender_allowlist', 'bulk_access'] as const
 const NUMBER_SETTINGS = ['ai_auto_approve_max', 'ai_auto_reject_min'] as const
@@ -1252,6 +1435,17 @@ async function updateSettings(env: Env, actorId: string, body: Record<string, un
   for (const key of TIME_SETTINGS) {
     if (!(key in body)) continue
     const raw = String(body[key] ?? '').trim()
+    const t = Date.parse(raw)
+    if (Number.isNaN(t)) return json({ ok: false, error: `${key} is not a valid date.` }, 400)
+    updates[key] = new Date(t).toISOString()
+  }
+  for (const key of OPTIONAL_TIME_SETTINGS) {
+    if (!(key in body)) continue
+    const raw = String(body[key] ?? '').trim()
+    if (raw === '') {
+      updates[key] = ''
+      continue
+    }
     const t = Date.parse(raw)
     if (Number.isNaN(t)) return json({ ok: false, error: `${key} is not a valid date.` }, 400)
     updates[key] = new Date(t).toISOString()
@@ -1628,7 +1822,7 @@ function renderHomePage(loggedIn: boolean): string {
     ['schedule', 'Schedule'],
     ['orchard', 'Orchard'],
   ]
-  const links = (cls: string) =>
+  const links = (_cls: string) =>
     tabs
       .map(
         ([id, label]) =>
@@ -2022,6 +2216,8 @@ function renderAdminPage(): string {
   const nav: [string, string, string][] = [
     ['overview', 'Overview', '📊'],
     ['notes', 'Notes', '✉️'],
+    ['deliveries', 'Deliveries', '🎁'],
+    ['cards', 'Cards', '🖨️'],
     ['bulk', 'Bulk notes', '📦'],
     ['people', 'People', '👥'],
     ['settings', 'Settings', '⚙️'],

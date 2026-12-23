@@ -5,8 +5,6 @@ export type Block = Record<string, any>
 
 export const SECTION_MAX = 3000
 export const MESSAGE_BLOCKS_MAX = 50
-export const MODAL_BLOCKS_MAX = 100
-export const MODAL_TITLE_MAX = 24
 
 export function section(text: string): Block {
   return { type: 'section', text: { type: 'mrkdwn', text } }

@@ -4,6 +4,9 @@
 const DEFAULTS: Record<string, string> = {
   submissions_open: '2026-12-01T00:00:00Z',
   submissions_close: '2026-12-23T12:00:00Z',
+  // Optional later close time for admins only: empty means admins stop when
+  // everyone does. Lets an admin keep submitting after the public close.
+  admin_close: '',
   review_close: '2026-12-23T12:00:00Z',
   heads_up_at: '2026-12-23T18:00:00Z',
   submissions_paused: '0',

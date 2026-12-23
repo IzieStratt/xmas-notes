@@ -5,7 +5,7 @@ import type { Env } from './config'
 import { logDebug } from './debug'
 import { escapeNames } from './escape'
 import { M } from './messages'
-import { api, apiGet } from './slack'
+import { apiGet } from './slack'
 
 export interface SlackUser {
   id: string
@@ -55,10 +55,6 @@ export function displayName(user: SlackUser | null, fallbackId: string): string 
   return name
 }
 
-export async function userDisplayName(env: Env, userId: string): Promise<string> {
-  return displayName(await slackUser(env, userId), userId)
-}
-
 // Name lookups must never take a screen down: a rate-limited users.info
 // degrades to a mention instead of throwing out of the calling modal.
 async function nameOrMention(env: Env, userId: string): Promise<string> {
@@ -90,17 +86,6 @@ export async function userDisplayPlain(env: Env, userId: string): Promise<string
 const TZ_TTL_MS = 24 * 60 * 60 * 1000
 const TZ_DDL =
   'CREATE TABLE IF NOT EXISTS user_tz (user_id TEXT PRIMARY KEY, tz TEXT NOT NULL, at TEXT NOT NULL)'
-
-export async function cachedUserTz(env: Env, userId: string): Promise<string | null> {
-  try {
-    const row = await env.DB.prepare('SELECT tz FROM user_tz WHERE user_id = ?1')
-      .bind(userId)
-      .first<{ tz: string }>()
-    return row?.tz ?? null
-  } catch {
-    return null
-  }
-}
 
 async function ensureTzTable(env: Env): Promise<void> {
   try {

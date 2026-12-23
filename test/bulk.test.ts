@@ -18,7 +18,6 @@ import {
   submitBulkConfirm,
   submitBulkRecipients,
 } from '../src/bulk'
-import { getNote } from '../src/notes'
 import { clearReviewerCache } from '../src/roles'
 import { clearSettingsCache } from '../src/settings'
 

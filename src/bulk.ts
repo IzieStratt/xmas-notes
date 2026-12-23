@@ -7,7 +7,6 @@ import {
   actions,
   button,
   context,
-  divider,
   input,
   modal,
   plainTextInput,
@@ -42,7 +41,7 @@ import { previewText, quotedSections } from './render'
 import { richTextInputValue } from './richtext'
 import { canReview } from './roles'
 import { allSettings, isOn, parseAllowList } from './settings'
-import { openDm, postEphemeral, postMessage, updateMessage, updateView } from './slack'
+import { openDm, postEphemeral, postMessage, updateMessage } from './slack'
 import { republishHome, submissionsGate } from './home'
 import { userDisplayMrkdwn } from './users'
 
@@ -171,7 +170,7 @@ function bulkStatusText(status: string): string {
 
 export async function bulkComposeModal(
   env: Env,
-  userId: string
+  _userId: string
 ): Promise<Record<string, unknown>> {
   const s = await allSettings(env.DB)
   const blocks: Block[] = [
@@ -964,10 +963,6 @@ export async function runAiToManual(env: Env, actorId: string, noteId: number): 
 }
 
 // Called from a card button: return a single AI-decided note to manual review.
-export async function runAiToManualAction(env: Env, actorId: string, noteId: number): Promise<void> {
-  await runAiToManual(env, actorId, noteId)
-}
-
 // Kept for the website/admin views: render the status label of a group.
 export function bulkGroupStatusLabel(group: BulkGroup): string {
   return bulkStatusText(group.status)
