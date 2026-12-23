@@ -155,6 +155,13 @@
         ids.add(n.sender_id)
         ids.add(n.recipient_id)
       }
+    } else if (state.section === 'deliveries') {
+      for (const n of (d.deliveries || {}).recent || []) {
+        ids.add(n.recipient_id)
+        if (!n.anonymous) ids.add(n.sender_id)
+      }
+    } else if (state.section === 'cards') {
+      for (const g of (d.cards || {}).recent || []) ids.add(g.user_id)
     } else if (state.section === 'bulk') {
       for (const g of d.bulkGroups || []) ids.add(g.sender_id)
     } else if (state.section === 'activity') {
@@ -171,6 +178,8 @@
   const SECTION_META = {
     overview: ['Overview', 'A quiet snapshot of the whole event.'],
     notes: ['Notes', 'Every note, newest first. Approve, reject or retract.'],
+    deliveries: ['Deliveries', 'The Christmas Day send: what landed, what is waiting, what failed.'],
+    cards: ['Cards', 'Printed PDF cards generated from the public card maker.'],
     bulk: ['Bulk notes', 'Grouped private-access sends. Each group approves or rejects together.'],
     people: ['People', 'Who is taking part, who is banned, and who can see what.'],
     settings: ['Settings', 'Schedule, what people can do, limits and Hack Club AI review.'],
@@ -376,6 +385,8 @@
     if (!d) return
     if (state.section === 'overview') c.innerHTML = viewOverview(d)
     else if (state.section === 'notes') { c.innerHTML = viewNotes(d); bindNotes() }
+    else if (state.section === 'deliveries') { c.innerHTML = viewDeliveries(d); bindDeliveries() }
+    else if (state.section === 'cards') c.innerHTML = viewCards(d)
     else if (state.section === 'bulk') { c.innerHTML = viewBulk(d); bindBulk() }
     else if (state.section === 'people') { c.innerHTML = viewPeople(d); bindPeople() }
     else if (state.section === 'settings') { c.innerHTML = viewSettings(d); bindSettings() }
@@ -393,6 +404,7 @@
     const aiFlagged = ai.filter((n) => n.ai_decision === 'flagged').length
     const aiRejected = ai.filter((n) => n.ai_decision === 'rejected').length
     const o = d.orchard
+    const dl = d.deliveries || { sent: 0, sentToday: 0, waiting: 0, overdue: 0, thanks: 0, failed24h: 0, recent: [] }
     return `
       <div class="grid-4">
         <div class="card stat-card"><div class="stat-label">Notes written</div><div class="stat-value">${num(s.total)}</div><div class="stat-sub">${num(s.senders)} senders · ${num(s.recipients)} recipients</div></div>
@@ -406,6 +418,7 @@
           <div class="kv-list">
             <div class="k">Submissions open</div><div class="v">${esc(fmtDate(s.schedule.submissionsOpen))}</div>
             <div class="k">Submissions close</div><div class="v">${esc(fmtDate(s.schedule.submissionsClose))}</div>
+            <div class="k">Admins close</div><div class="v">${s.schedule.adminClose ? esc(fmtDate(s.schedule.adminClose)) : '<span class="muted">with everyone</span>'}</div>
             <div class="k">Review closes</div><div class="v">${esc(fmtDate(s.schedule.reviewClose))}</div>
             <div class="k">Delivery</div><div class="v">25 December · local midnight</div>
             <div class="k">Bulk private access</div><div class="v">${esc((d.settings.bulk_access || '').split(/[\s,]+/).filter(Boolean).length)} people</div>
@@ -425,6 +438,16 @@
             <div class="k">Auto-rejected (≥ ${esc(d.settings.ai_auto_reject_min || '9')})</div><div class="v">${num(aiRejected)}</div>
           </div>
         </div>
+      </div>
+      <div class="card panel" style="margin-top:12px">
+        <div class="panel-head"><div><h2>Deliveries</h2><p class="muted small">The Christmas Day send: what has landed and what is stuck</p></div><span class="badge ${d.deliveries && d.deliveries.overdue > 0 ? 'badge-amber' : 'badge-green'}">${d.deliveries && d.deliveries.overdue > 0 ? num(d.deliveries.overdue) + ' overdue' : 'on track'}</span></div>
+        <div class="grid-4">
+          <div class="mini-stat"><span class="mini-label">Delivered</span><span class="mini-value">${num(dl.sent)}</span><span class="mini-sub">${num(dl.sentToday)} today</span></div>
+          <div class="mini-stat"><span class="mini-label">Waiting to send</span><span class="mini-value">${num(dl.waiting)}</span><span class="mini-sub">${num(dl.overdue)} past their send time</span></div>
+          <div class="mini-stat"><span class="mini-label">Thank-yous</span><span class="mini-value">${num(dl.thanks)}</span><span class="mini-sub">recipients pressed the button</span></div>
+          <div class="mini-stat"><span class="mini-label">Send failures</span><span class="mini-value">${num(dl.failed24h)}</span><span class="mini-sub">in the last 24 hours</span></div>
+        </div>
+        ${dl.recent.length === 0 ? '<div class="empty-state">Nothing delivered yet.</div>' : `<div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>To</th><th>From</th><th>Delivered</th><th>Thanks</th></tr></thead><tbody>${dl.recent.map((n) => `<tr data-note="${esc(n.id)}"><td>${esc(n.id)}</td><td>${personLine(n.recipient_id, n.recipient_label)}</td><td>${n.anonymous ? '<span class="muted">someone</span>' : personLine(n.sender_id, n.sender_label)}</td><td>${esc(fmtDate(n.sent_at))}</td><td>${n.thanked_at ? '💜 ' + esc(fmtDate(n.thanked_at)) : '—'}</td></tr>`).join('')}</tbody></table></div>`}
       </div>
       <div class="card panel" style="margin-top:12px">
         <div class="panel-head"><div><h2>Orchard runtime</h2><p class="muted small">${esc(o.deployment)} · ${esc(o.buildTag)} · ${esc(o.pod)}</p></div><span class="badge badge-green">${esc(o.status)}</span></div>
@@ -448,6 +471,63 @@
     if (n) n.addEventListener('click', () => { state.section = 'notes'; render() })
     const st = document.getElementById('ov-settings')
     if (st) st.addEventListener('click', () => { state.section = 'settings'; render() })
+    document.querySelectorAll('#content tr[data-note]').forEach((tr) => tr.addEventListener('click', () => {
+      const n = (state.data.notes || []).find((x) => String(x.id) === tr.dataset.note)
+      if (n) openNoteModal(n)
+    }))
+  }
+
+  function viewDeliveries(d) {
+    const dl = d.deliveries || { sent: 0, sentToday: 0, waiting: 0, overdue: 0, thanks: 0, failed24h: 0, daily: [], recent: [] }
+    const daily = dl.daily || []
+    const maxDay = Math.max(1, ...daily.map((x) => x.n))
+    return `
+      <div class="grid-4">
+        <div class="card stat-card"><div class="stat-label">Delivered</div><div class="stat-value">${num(dl.sent)}</div><div class="stat-sub">${num(dl.sentToday)} today</div></div>
+        <div class="card stat-card"><div class="stat-label">Waiting to send</div><div class="stat-value">${num(dl.waiting)}</div><div class="stat-sub">${num(dl.overdue)} overdue</div></div>
+        <div class="card stat-card"><div class="stat-label">Thank-yous</div><div class="stat-value">${num(dl.thanks)}</div><div class="stat-sub">recipients pressed the button</div></div>
+        <div class="card stat-card"><div class="stat-label">Send failures</div><div class="stat-value">${num(dl.failed24h)}</div><div class="stat-sub">in the last 24 hours</div></div>
+      </div>
+      ${daily.length === 0 ? '' : `<div class="card panel" style="margin-top:12px"><div class="panel-head"><div><h2>Delivered per day</h2><p class="muted small">Last seven days, UTC days.</p></div></div><div class="table-wrap"><table class="data"><thead><tr><th>Day</th><th>Delivered</th><th></th></tr></thead><tbody>${daily.map((x) => `<tr><td>${esc(x.day)}</td><td>${num(x.n)}</td><td><div style="background:var(--accent,#4ade80);height:8px;border-radius:4px;min-width:2px;width:${Math.round((x.n / maxDay) * 100)}%"></div></td></tr>`).join('')}</tbody></table></div></div>`}
+      <div class="card panel" style="margin-top:12px">
+        <div class="panel-head"><div><h2>Recent deliveries</h2><p class="muted small">Newest first</p></div></div>
+        ${dl.recent.length === 0 ? '<div class="empty-state">Nothing delivered yet.</div>' : `<div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>To</th><th>From</th><th>Delivered</th><th>Thanks</th></tr></thead><tbody>${dl.recent.map((n) => `<tr data-note="${esc(n.id)}"><td>${esc(n.id)}</td><td>${personLine(n.recipient_id, n.recipient_label)}</td><td>${n.anonymous ? '<span class="muted">someone</span>' : personLine(n.sender_id, n.sender_label)}</td><td>${esc(fmtDate(n.sent_at))}</td><td>${n.thanked_at ? '💜 ' + esc(fmtDate(n.thanked_at)) : '—'}</td></tr>`).join('')}</tbody></table></div>`}
+      </div>
+      <div class="card panel" style="margin-top:12px">
+        <div class="panel-head"><div><h2>Send failures</h2><p class="muted small">Cron delivery errors, newest first</p></div></div>
+        ${(d.debug || []).filter((r) => r.what === 'deliver failed').length === 0 ? '<div class="empty-state">No delivery failures logged.</div>' : (d.debug || []).filter((r) => r.what === 'deliver failed').map((r) => `<div class="log-line"><div class="log-head"><span class="mono">${esc(r.at ? String(r.at).slice(0, 19).replace('T', ' ') : '')}</span><strong>${esc(r.what)}</strong></div><div class="log-detail">${esc(r.detail || '')}</div></div>`).join('')}
+      </div>`
+  }
+
+  function bindDeliveries() {
+    document.querySelectorAll('#content tr[data-note]').forEach((tr) => tr.addEventListener('click', () => {
+      const n = (state.data.notes || []).find((x) => String(x.id) === tr.dataset.note)
+      if (n) openNoteModal(n)
+    }))
+  }
+
+  function viewCards(d) {
+    const c = d.cards || { generations: 0, makers: 0, recent: [] }
+    return `
+      <div class="grid-4">
+        <div class="card stat-card"><div class="stat-label">Cards generated</div><div class="stat-value">${num(c.generations)}</div><div class="stat-sub">public PDFs from the card maker</div></div>
+        <div class="card stat-card"><div class="stat-label">People making cards</div><div class="stat-value">${num(c.makers)}</div><div class="stat-sub">signed in to the card maker</div></div>
+      </div>
+      <div class="card panel" style="margin-top:12px">
+        <div class="panel-head"><div><h2>Recent generations</h2><p class="muted small">Newest first</p></div></div>
+        ${c.recent.length === 0 ? '<div class="empty-state">No cards generated yet.</div>' : `<div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>Maker</th><th>To</th><th>Options</th><th>Generated</th></tr></thead><tbody>${c.recent.map((g) => `<tr><td>${esc(g.id)}</td><td>${personLine(g.user_id, g.user_label)}</td><td>${esc(g.to_name || '—')}</td><td><span class="muted small">${esc(optionsLine(g.options))}</span></td><td>${esc(fmtDate(g.created_at))}</td></tr>`).join('')}</tbody></table></div>`}
+      </div>`
+  }
+
+  function optionsLine(options) {
+    if (!options || typeof options !== 'object') return ''
+    const parts = []
+    if (options.paper) parts.push(String(options.paper).toUpperCase())
+    if (options.style) parts.push(String(options.style) + ' style')
+    if (options.noteStyle) parts.push(String(options.noteStyle) + ' notes')
+    if (options.textSize && options.textSize !== 'auto') parts.push(String(options.textSize) + ' text')
+    if (options.resolution) parts.push(String(options.resolution) + ' DPI')
+    return parts.join(' · ')
   }
 
   function filteredNotes(d) {
@@ -712,6 +792,7 @@
           <div class="settings-grid">
             <label class="field"><span>Submissions open</span><input class="input" type="datetime-local" name="submissions_open" value="${esc(isoToLocalInput(s.submissions_open))}"></label>
             <label class="field"><span>Submissions close</span><input class="input" type="datetime-local" name="submissions_close" value="${esc(isoToLocalInput(s.submissions_close))}"></label>
+            <label class="field"><span>Admin submissions close</span><input class="input" type="datetime-local" name="admin_close" value="${esc(isoToLocalInput(s.admin_close))}"><small class="hint">Optional: admins can keep submitting until this later time. Empty = admins stop with everyone.</small></label>
             <label class="field"><span>Review closes</span><input class="input" type="datetime-local" name="review_close" value="${esc(isoToLocalInput(s.review_close))}"></label>
             <label class="field"><span>Heads-up at</span><input class="input" type="datetime-local" name="heads_up_at" value="${esc(isoToLocalInput(s.heads_up_at))}"></label>
           </div>
@@ -768,6 +849,8 @@
         if (!v) return toast('Fill in all schedule times.', true)
         body[key] = new Date(v).toISOString()
       }
+      const adminClose = String(fd.get('admin_close') || '')
+      body.admin_close = adminClose ? new Date(adminClose).toISOString() : ''
       for (const key of ['submissions_paused', 'allow_anonymous', 'allow_withdraw', 'allow_edit', 'queue_nudge', 'demo_on', 'ai_review_enabled']) {
         body[key] = fd.get(key) ? '1' : '0'
       }
