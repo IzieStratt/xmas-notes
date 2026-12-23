@@ -34,10 +34,13 @@ import { setDemoMode } from '../src/demo'
 import { writeAudit, recentAudit } from '../src/audit'
 import { republishHome, republishListChangeHomes } from '../src/home'
 import { reviewerTallies } from '../src/notes'
+import { slackUser } from '../src/users'
 import type { OrchardRuntime } from './env'
 
 const SESSION_COOKIE = 'xmas_admin'
+const CARD_COOKIE = 'xmas_card'
 const SESSION_DAYS = 7
+const CARD_SESSION_DAYS = 30
 const CODE_MINUTES = 10
 const MAX_CODE_ATTEMPTS = 5
 const STARTED_AT = Date.now()
@@ -118,8 +121,12 @@ function isHttps(request: Request, url: URL): boolean {
   return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1'
 }
 
+function cookieHeader(name: string, token: string, maxAgeSeconds: number, secure: boolean): string {
+  return `${name}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
+}
+
 function sessionCookie(token: string, maxAgeSeconds: number, secure: boolean): string {
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
+  return cookieHeader(SESSION_COOKIE, token, maxAgeSeconds, secure)
 }
 
 function readJsonBody<T = Record<string, unknown>>(request: Request): Promise<T | null> {
@@ -256,6 +263,195 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
     console.error('site login verify failed', String(err))
     return json({ ok: false, error: 'Sign-in is unavailable right now.' }, 500)
   }
+}
+
+// --- card maker auth (separate cookie/session table from admin) ---
+
+interface CardSessionInfo {
+  userId: string
+  tokenHash: string
+}
+
+async function resolveCardUserId(env: Env, raw: string): Promise<string | null> {
+  let value = raw.trim()
+  if (!value) return null
+  if (/^@/.test(value)) value = value.slice(1).trim()
+  let userId = ''
+  if (/^[UW][A-Z0-9]{8,}$/.test(value)) {
+    userId = value
+  } else {
+    try {
+      const row = await env.DB
+        .prepare(
+          `SELECT user_id FROM user_names
+           WHERE lower(name) = lower(?1) OR lower(display) = lower(?1) OR lower(real) = lower(?1)
+           LIMIT 1`
+        )
+        .bind(value)
+        .first<{ user_id: string }>()
+      if (row?.user_id) userId = row.user_id
+    } catch {
+      return null
+    }
+  }
+  if (!userId) return null
+  try {
+    const user = await slackUser(env, userId)
+    if (!user || user.is_bot || user.is_app_user || user.deleted || userId === 'USLACKBOT') return null
+  } catch {
+    try {
+      const known = await env.DB
+        .prepare(
+          'SELECT 1 AS x FROM user_names WHERE user_id = ?1 UNION SELECT 1 AS x FROM people WHERE user_id = ?1 LIMIT 1'
+        )
+        .bind(userId)
+        .first<{ x: number }>()
+      if (!known) return null
+    } catch {
+      return null
+    }
+  }
+  return userId
+}
+
+async function startCardLogin(env: Env, raw: string): Promise<Response> {
+  const userId = await resolveCardUserId(env, raw)
+  if (!userId) return json({ ok: true })
+  try {
+    const since = new Date(Date.now() - 10 * 60_000).toISOString()
+    const recent = await env.DB
+      .prepare(
+        'SELECT COUNT(*) AS n FROM card_login_codes WHERE user_id = ?1 AND created_at >= ?2'
+      )
+      .bind(userId, since)
+      .first<{ n: number }>()
+    if ((recent?.n ?? 0) >= 3) return json({ ok: true })
+    const code = String(crypto.randomInt(100000, 1000000))
+    const expiresAt = new Date(Date.now() + CODE_MINUTES * 60_000).toISOString()
+    await env.DB.prepare('DELETE FROM card_login_codes WHERE expires_at <= ?1').bind(nowIso()).run()
+    await env.DB
+      .prepare(
+        'INSERT INTO card_login_codes (user_id, code_hash, expires_at, attempts, created_at) VALUES (?1, ?2, ?3, 0, ?4)'
+      )
+      .bind(userId, codeHash(env, userId, code), expiresAt, nowIso())
+      .run()
+    const dm = await openDm(env, userId)
+    await postMessage(env, {
+      channel: dm,
+      text: `Your christmas notes card sign-in code is *${code}*. It expires in ${CODE_MINUTES} minutes. If this wasn't you, ignore this message.`,
+    })
+  } catch (err) {
+    console.error('card login start failed', String(err))
+  }
+  return json({ ok: true })
+}
+
+async function verifyCardLogin(
+  env: Env,
+  request: Request,
+  url: URL,
+  raw: string,
+  code: string
+): Promise<Response> {
+  const userId = await resolveCardUserId(env, raw)
+  if (!userId) return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+  try {
+    const row = await env.DB
+      .prepare(
+        'SELECT id, code_hash, expires_at, attempts FROM card_login_codes WHERE user_id = ?1 ORDER BY id DESC LIMIT 1'
+      )
+      .bind(userId)
+      .first<{ id: number; code_hash: string; expires_at: string; attempts: number }>()
+    if (!row || row.expires_at <= nowIso()) {
+      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+    }
+    const spent = await env.DB
+      .prepare('UPDATE card_login_codes SET attempts = attempts + 1 WHERE id = ?1 AND attempts < ?2')
+      .bind(row.id, MAX_CODE_ATTEMPTS)
+      .run()
+    if ((spent.meta?.changes ?? 0) === 0) {
+      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+    }
+    const wanted = codeHash(env, userId, code.trim())
+    if (!safeEqual(row.code_hash, wanted)) {
+      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+    }
+    await env.DB.prepare('DELETE FROM card_login_codes WHERE user_id = ?1').bind(userId).run()
+    await env.DB.prepare('DELETE FROM card_sessions WHERE expires_at <= ?1').bind(nowIso()).run()
+    const token = crypto.randomBytes(32).toString('hex')
+    const expiresAt = new Date(Date.now() + CARD_SESSION_DAYS * 86400_000).toISOString()
+    await env.DB
+      .prepare('INSERT INTO card_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)')
+      .bind(sha256(token), userId, nowIso(), expiresAt)
+      .run()
+    return json(
+      { ok: true, userId },
+      200,
+      { 'set-cookie': cookieHeader(CARD_COOKIE, token, CARD_SESSION_DAYS * 86400, isHttps(request, url)) }
+    )
+  } catch (err) {
+    console.error('card login verify failed', String(err))
+    return json({ ok: false, error: 'Sign-in is unavailable right now.' }, 500)
+  }
+}
+
+async function currentCardSession(env: Env, request: Request): Promise<CardSessionInfo | null> {
+  const cookies = parseCookies(request.headers.get('cookie'))
+  const token = cookies[CARD_COOKIE]
+  if (!token) return null
+  const tokenHash = sha256(token)
+  try {
+    const row = await env.DB
+      .prepare('SELECT user_id, expires_at FROM card_sessions WHERE token_hash = ?1')
+      .bind(tokenHash)
+      .first<{ user_id: string; expires_at: string }>()
+    if (!row || row.expires_at <= nowIso()) return null
+    return { userId: row.user_id, tokenHash }
+  } catch {
+    return null
+  }
+}
+
+async function cardNotesResponse(env: Env, session: CardSessionInfo): Promise<Response> {
+  const [notes, me] = await Promise.all([
+    env.DB
+      .prepare(
+        `SELECT n.id, n.recipient_id, n.body, n.anonymous, n.status, n.created_at, n.bulk_group,
+                u.display AS recipient_display, u.real AS recipient_real, u.name AS recipient_name
+         FROM notes n LEFT JOIN user_names u ON u.user_id = n.recipient_id
+         WHERE n.sender_id = ?1 AND n.demo = 0
+         ORDER BY n.created_at DESC, n.id DESC`
+      )
+      .bind(session.userId)
+      .all<Record<string, unknown>>(),
+    env.DB
+      .prepare('SELECT display, real, name FROM user_names WHERE user_id = ?1')
+      .bind(session.userId)
+      .first<{ display?: string; real?: string; name?: string }>(),
+  ])
+  const userName =
+    me?.display?.trim() || me?.real?.trim() || me?.name?.trim() || session.userId
+  return json({
+    ok: true,
+    user: { userId: session.userId, name: userName },
+    notes: (notes.results ?? []).map((n) => {
+      const recipient =
+        String(n.recipient_display ?? '').trim() ||
+        String(n.recipient_real ?? '').trim() ||
+        String(n.recipient_name ?? '').trim() ||
+        String(n.recipient_id ?? '')
+      return {
+        id: n.id,
+        recipientId: n.recipient_id,
+        recipient,
+        body: n.body,
+        anonymous: n.anonymous === 1,
+        status: n.status,
+        createdAt: n.created_at,
+        bulkGroup: n.bulk_group,
+      }
+    }),
+  })
 }
 
 // --- public stats + Orchard runtime stats ---
@@ -1077,6 +1273,199 @@ function renderIntroPage(): string {
 </html>`
 }
 
+function cardCreditFooter(): string {
+  return `<footer class="card-credit">Card design by <a href="https://www.trulle123.se/en/home/" target="_blank" rel="noopener">Trulle123</a> · licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a></footer>`
+}
+
+function renderCardPage(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>make a christmas card · christmas notes</title>
+<link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
+<link rel="stylesheet" href="${assetUrl('simple.css')}">
+<link rel="stylesheet" href="${assetUrl('card.css')}">
+</head>
+<body class="card-page card-landing-page">
+<main class="card-page-main">
+  <section class="card-hero">
+    <div class="card-hero-copy">
+      <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
+      <p class="kicker">your notes, on paper</p>
+      <h1>turn your notes into a christmas card</h1>
+      <p class="card-lede">you wrote christmas notes for people this year. now you can lay them out in a printed card to keep, fold or send.</p>
+      <p class="card-lede">pick which notes to include, add your own title, choose A5 or A4, printing options and resolution, and export your card.</p>
+      <a class="button card-cta" href="/card/find-slack">open your card maker</a>
+      <p class="card-small">you'll sign in with your Slack member ID and a 6-digit code sent by the xmas notes bot.</p>
+    </div>
+    <div class="card-art-wrap">
+      <img src="/site/card/card-3d.svg" alt="3D preview of a christmas notes card" class="card-art">
+    </div>
+  </section>
+  <section class="card-info-grid">
+    <div class="card-panel card-info">
+      <h2>pick your notes</h2>
+      <p>we show every note you wrote. untick any you don't want on the card, and put the rest in the order you like.</p>
+    </div>
+    <div class="card-panel card-info">
+      <h2>make it yours</h2>
+      <p>change the title, add a small subtitle, include or hide who each note was for, and pick the text size.</p>
+    </div>
+    <div class="card-panel card-info">
+      <h2>print &amp; export</h2>
+      <p>choose A5 or A4, portrait or landscape, folded or flat, margins, marks and export resolution, then export.</p>
+    </div>
+  </section>
+  <p class="card-soon">card export is not available yet. check back soon!</p>
+  ${cardCreditFooter()}
+</main>
+</body>
+</html>`
+}
+
+function renderCardFindSlackPage(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>find your notes · christmas notes card</title>
+<link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
+<link rel="stylesheet" href="${assetUrl('simple.css')}">
+<link rel="stylesheet" href="${assetUrl('card.css')}">
+</head>
+<body class="card-page card-find-page">
+<main class="card-page-main card-narrow">
+  <section class="card-panel card-auth-panel">
+    <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
+    <p class="kicker">your card maker</p>
+    <h1>find your notes</h1>
+    <p class="card-lede">enter your Slack member ID. we'll DM you a 6-digit code from the xmas notes bot.</p>
+    <form id="card-start-form" class="login-form" autocomplete="off">
+      <label class="field">
+        <span>Slack member ID</span>
+        <input class="input" id="card-slack-id" name="slack_id" placeholder="U0123456789" required>
+        <small class="hint">In Slack: click your profile → ••• → Copy member ID.</small>
+      </label>
+      <button class="button" id="card-start-btn" type="submit">send code in Slack</button>
+    </form>
+    <form id="card-verify-form" class="login-form hidden" autocomplete="off">
+      <p class="sent" id="card-sent-note">if that's a Hack Club member, a code is in your Slack DMs now.</p>
+      <label class="field">
+        <span>6-digit code</span>
+        <input class="input code" id="card-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required>
+      </label>
+      <button class="button" id="card-verify-btn" type="submit">open my card maker</button>
+      <button class="link-btn" id="card-back-btn" type="button">use a different Slack ID</button>
+    </form>
+    <p class="error hidden" id="card-error" role="alert"></p>
+  </section>
+  ${cardCreditFooter()}
+</main>
+<script src="${assetUrl('card.js')}"></script>
+</body>
+</html>`
+}
+
+function renderCardMakerPage(slackId: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>your card maker · christmas notes</title>
+<link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
+<link rel="stylesheet" href="${assetUrl('simple.css')}">
+<link rel="stylesheet" href="${assetUrl('card.css')}">
+</head>
+<body class="card-page card-maker-page" data-slack-id="${slackId}">
+<main class="card-page-main card-maker-main">
+  <header class="card-maker-head">
+    <div>
+      <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
+      <p class="kicker">your card maker</p>
+      <h1>make your christmas card</h1>
+      <p class="card-lede">pick your notes, adjust the card and choose your print settings.</p>
+    </div>
+    <div class="card-account">
+      <span class="card-account-name" id="card-user-name">signed in</span>
+      <button type="button" class="link-btn" id="card-logout-btn">log out</button>
+    </div>
+  </header>
+  <div id="card-loading" class="loading">loading your notes…</div>
+  <div id="card-error-page" class="card-panel card-error-page hidden">
+    <h2>couldn't load your notes</h2>
+    <p id="card-error-page-text" class="muted"></p>
+    <a class="button" href="/card/find-slack">sign in again</a>
+  </div>
+  <div id="card-app" class="hidden">
+    <div class="card-maker-grid">
+      <div class="card-controls">
+        <section class="card-panel">
+          <div class="card-panel-head"><h2>your notes</h2><span class="card-pill" id="card-selected-count">0 selected</span></div>
+          <p class="card-panel-hint">untick any note you don't want on the card.</p>
+          <div class="card-note-tools">
+            <button type="button" class="btn-mini" id="card-select-all">select all</button>
+            <button type="button" class="btn-mini" id="card-select-none">select none</button>
+          </div>
+          <div id="card-notes-list" class="card-notes-list"></div>
+        </section>
+
+        <section class="card-panel">
+          <div class="card-panel-head"><h2>make it yours</h2></div>
+          <div class="card-fields">
+            <label class="field"><span>Card title</span><input class="input" id="opt-title" value="Merry Christmas!" maxlength="80"></label>
+            <label class="field"><span>Subtitle (optional)</span><input class="input" id="opt-subtitle" placeholder="notes from my year" maxlength="120"></label>
+            <label class="field"><span>Order</span><select class="input" id="opt-order"><option value="newest">newest first</option><option value="oldest">oldest first</option><option value="recipient">by recipient</option></select></label>
+            <label class="field"><span>Text size</span><select class="input" id="opt-textsize"><option value="small">small</option><option value="medium" selected>medium</option><option value="large">large</option></select></label>
+            <label class="check-row card-check"><input type="checkbox" id="opt-recipients" checked><span>show who each note was for</span></label>
+          </div>
+        </section>
+
+        <section class="card-panel">
+          <div class="card-panel-head"><h2>paper &amp; printing</h2></div>
+          <div class="card-fields">
+            <label class="field"><span>Paper size</span><select class="input" id="opt-paper"><option value="a5">A5</option><option value="a4" selected>A4</option></select></label>
+            <label class="field"><span>Orientation</span><select class="input" id="opt-orientation"><option value="portrait" selected>portrait</option><option value="landscape">landscape</option></select></label>
+            <label class="field"><span>Layout</span><select class="input" id="opt-layout"><option value="folded" selected>folded card</option><option value="flat">flat sheet</option></select></label>
+            <label class="field"><span>Margins</span><select class="input" id="opt-margins"><option value="standard" selected>standard</option><option value="narrow">narrow</option><option value="none">none (borderless)</option></select></label>
+            <label class="field"><span>Export resolution</span><select class="input" id="opt-resolution"><option value="150">150 DPI</option><option value="300" selected>300 DPI</option><option value="600">600 DPI</option></select></label>
+            <label class="check-row card-check"><input type="checkbox" id="opt-marks"><span>show fold / crop marks</span></label>
+          </div>
+        </section>
+
+        <section class="card-panel">
+          <div class="card-panel-head"><h2>export</h2></div>
+          <p class="card-panel-hint">export a PNG at the chosen resolution, or print / save as PDF.</p>
+          <div class="card-export-buttons">
+            <button type="button" class="button" id="card-export-pdf">print / save PDF</button>
+            <button type="button" class="button button-secondary-dark" id="card-export-png">download PNG</button>
+          </div>
+          <p id="card-export-message" class="card-export-message hidden" role="status"></p>
+        </section>
+      </div>
+
+      <aside class="card-preview-col">
+        <section class="card-panel">
+          <div class="card-panel-head"><h2>preview</h2><span class="card-pill" id="card-preview-meta">A4 portrait</span></div>
+          <div id="card-preview" class="card-preview"></div>
+          <p class="card-panel-hint">the final card design is on its way. export is not available yet.</p>
+        </section>
+      </aside>
+    </div>
+  </div>
+  ${cardCreditFooter()}
+</main>
+<script src="${assetUrl('card.js')}"></script>
+</body>
+</html>`
+}
+
 function renderAdminPage(): string {
   const nav: [string, string, string][] = [
     ['overview', 'Overview', '📊'],
@@ -1172,6 +1561,48 @@ export async function handleSiteRequest(
     return json({ ok: true }, 200, {
       'set-cookie': sessionCookie('', 0, isHttps(request, url)),
     })
+  }
+  if (method === 'POST' && pathname === '/api/card/auth/start') {
+    const body = (await readJsonBody(request)) ?? {}
+    return startCardLogin(env, String(body.slackId ?? ''))
+  }
+  if (method === 'POST' && pathname === '/api/card/auth/verify') {
+    const body = (await readJsonBody(request)) ?? {}
+    return verifyCardLogin(
+      env,
+      request,
+      url,
+      String(body.slackId ?? ''),
+      String(body.code ?? '')
+    )
+  }
+  if (method === 'POST' && pathname === '/api/card/auth/logout') {
+    const cookies = parseCookies(request.headers.get('cookie'))
+    const token = cookies[CARD_COOKIE]
+    if (token) {
+      await env.DB.prepare('DELETE FROM card_sessions WHERE token_hash = ?1').bind(sha256(token)).run().catch(() => {})
+    }
+    return json({ ok: true }, 200, {
+      'set-cookie': cookieHeader(CARD_COOKIE, '', 0, isHttps(request, url)),
+    })
+  }
+  if (method === 'GET' && pathname === '/api/card/notes') {
+    const session = await currentCardSession(env, request)
+    if (!session) return json({ ok: false, error: 'Not signed in.' }, 401)
+    return cardNotesResponse(env, session)
+  }
+  if (method === 'GET' && pathname === '/card') {
+    return html(renderCardPage())
+  }
+  if (method === 'GET' && pathname === '/card/find-slack') {
+    return html(renderCardFindSlackPage())
+  }
+  const cardMatch = pathname.match(/^\/card\/([A-Za-z0-9]+)$/)
+  if (method === 'GET' && cardMatch) {
+    const wantedId = cardMatch[1] as string
+    const session = await currentCardSession(env, request)
+    if (!session || session.userId !== wantedId) return redirect('/card/find-slack')
+    return html(renderCardMakerPage(wantedId))
   }
   if (method === 'GET' && pathname === '/api/public/stats') {
     const [stats, orchard] = await Promise.all([publicStats(env), orchardStats(env)])
