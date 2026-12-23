@@ -61,6 +61,220 @@ async function waitFor(check: () => boolean) {
   for (let i = 0; i < 60 && !check(); i++) await new Promise((r) => setTimeout(r, 50))
 }
 
+function getSetCookies(res: Response): string {
+  const h = res.headers as Headers & { getSetCookie?: () => string[] }
+  return typeof h.getSetCookie === 'function' ? h.getSetCookie().join('\n') : (res.headers.get('set-cookie') ?? '')
+}
+
+
+describe('Hack Club Auth login', () => {
+  test('card and admin login pages show Hack Club Auth first and hide the Slack code form', async () => {
+    const env: any = {
+      SLACK_BOT_TOKEN: '',
+      REVIEW_CHANNEL_ID: 'C_REV',
+      DB: fakeDb(() => null),
+    }
+    const login = await handleSiteRequest(new Request('https://xmas.dino.icu/login'), { env } as any)
+    const loginHtml = await login!.text()
+    expect(loginHtml).toContain('sign in with Hack Club Auth')
+    expect(loginHtml).toContain('/oauth/start?flow=admin')
+    expect(loginHtml).toContain('use a Slack code instead')
+    expect(loginHtml).toContain('id="login-start-form" class="login-form hidden"')
+
+    const card = await handleSiteRequest(new Request('https://xmas.dino.icu/card/find-slack'), {
+      env,
+    } as any)
+    const cardHtml = await card!.text()
+    expect(cardHtml).toContain('sign in with Hack Club Auth')
+    expect(cardHtml).toContain('/oauth/start?flow=card')
+    expect(cardHtml).toContain('use a Slack code instead')
+    expect(cardHtml).toContain('id="card-start-form" class="login-form hidden"')
+  })
+
+  test('oauth start redirects to Hack Club Auth with state cookies', async () => {
+    for (const flow of ['card', 'admin']) {
+      const env: any = {
+        HCA_CLIENT_ID: 'client-123',
+        HCA_CLIENT_SECRET: 'secret-123',
+        DB: fakeDb(() => null),
+      }
+      const res = await handleSiteRequest(
+        new Request(`https://xmas.dino.icu/oauth/start?flow=${flow}`),
+        { env } as any
+      )
+      expect(res?.status).toBe(302)
+      const loc = new URL(res!.headers.get('location')!)
+      expect(loc.origin + loc.pathname).toBe('https://auth.hackclub.com/oauth/authorize')
+      expect(loc.searchParams.get('client_id')).toBe('client-123')
+      expect(loc.searchParams.get('redirect_uri')).toBe('https://xmas.dino.icu/oauth/callback')
+      expect(loc.searchParams.get('response_type')).toBe('code')
+      expect(loc.searchParams.get('scope')).toBe('slack_id')
+      expect(loc.searchParams.get('state')).toBeTruthy()
+      const cookies = getSetCookies(res!)
+      expect(cookies).toContain('xmas_oauth_state=')
+      expect(cookies).toContain(`xmas_oauth_flow=${flow}`)
+      expect(cookies).toContain('HttpOnly')
+    }
+  })
+
+  test('oauth callback swaps the code, reads the Slack ID and signs in to the card maker', async () => {
+    const chatCalls: any[] = []
+    let tokenBody = ''
+    let meAuth = ''
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input)
+      if (url === 'https://auth.hackclub.com/oauth/token') {
+        tokenBody = String(init?.body ?? '')
+        return new Response(JSON.stringify({ access_token: 'idntk.test', token_type: 'Bearer' }))
+      }
+      if (url === 'https://auth.hackclub.com/api/v1/me') {
+        meAuth = String(new Headers(init?.headers).get('authorization'))
+        return new Response(JSON.stringify({ identity: { id: 'ident!1', slack_id: 'U0AEYDUCLKF' } }))
+      }
+      if (url.includes('slack.com/api/users.info')) {
+        return new Response(JSON.stringify({ ok: true, user: { id: 'U0AEYDUCLKF', name: 'sample', profile: {} } }))
+      }
+      if (url.includes('slack.com/api/chat.postMessage')) {
+        chatCalls.push(JSON.parse(String(init?.body ?? '{}')))
+        return new Response(JSON.stringify({ ok: true, ts: '1.1' }))
+      }
+      if (url.includes('ipwho.is')) {
+        return new Response(JSON.stringify({ success: true, country: 'United Kingdom', region: 'England', city: 'London' }))
+      }
+      return new Response('{}', { status: 404 })
+    }) as any
+    try {
+      const env: any = {
+        SLACK_BOT_TOKEN: 'xoxb-test',
+        REVIEW_CHANNEL_ID: 'C_REV',
+        HCA_CLIENT_ID: 'client-123',
+        HCA_CLIENT_SECRET: 'secret-123',
+        DB: fakeDb((sql) => {
+          if (sql.startsWith('INSERT INTO card_sessions')) return { changes: 1 }
+          if (sql.startsWith('DELETE FROM card_sessions')) return { changes: 0 }
+          return null
+        }),
+      }
+      const res = await handleSiteRequest(
+        new Request('https://xmas.dino.icu/oauth/callback?code=abc&state=state-1', {
+          headers: {
+            cookie: 'xmas_oauth_state=state-1; xmas_oauth_flow=card',
+            'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120.0 Safari/537.36',
+            'x-forwarded-for': '8.8.8.8',
+          },
+        }),
+        { env } as any
+      )
+      expect(res?.status).toBe(302)
+      expect(res?.headers.get('location')).toBe('/card/U0AEYDUCLKF')
+      const setCookies = getSetCookies(res!)
+      expect(setCookies).toContain('xmas_card=')
+      expect(setCookies).toContain('xmas_oauth_state=;')
+      expect(setCookies).toContain('xmas_oauth_flow=;')
+      expect(tokenBody).toContain('client_id=client-123')
+      expect(tokenBody).toContain('client_secret=secret-123')
+      expect(tokenBody).toContain('code=abc')
+      expect(tokenBody).toContain('grant_type=authorization_code')
+      expect(tokenBody).toContain('redirect_uri=https%3A%2F%2Fxmas.dino.icu%2Foauth%2Fcallback')
+      expect(meAuth).toBe('Bearer idntk.test')
+      await waitFor(() => chatCalls.length > 0)
+      expect(chatCalls[0].channel).toBe('C_REV')
+      expect(chatCalls[0].text).toContain('<@U0AEYDUCLKF>')
+      expect(chatCalls[0].text).toContain('card site')
+      expect(chatCalls[0].text).toContain('London')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  test('oauth callback signs in an admin and rejects non-admins', async () => {
+    const chatCalls: any[] = []
+    const realFetch = globalThis.fetch
+    let admin = true
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input)
+      if (url === 'https://auth.hackclub.com/oauth/token') {
+        return new Response(JSON.stringify({ access_token: 'idntk.test' }))
+      }
+      if (url === 'https://auth.hackclub.com/api/v1/me') {
+        return new Response(JSON.stringify({ identity: { id: 'ident!1', slack_id: 'U0AEYDUCLKF' } }))
+      }
+      if (url.includes('slack.com/api/chat.postMessage')) {
+        chatCalls.push(JSON.parse(String(init?.body ?? '{}')))
+        return new Response(JSON.stringify({ ok: true, ts: '2.2' }))
+      }
+      if (url.includes('ipwho.is')) {
+        return new Response(JSON.stringify({ success: true, country: 'United Kingdom', city: 'London' }))
+      }
+      return new Response('{}', { status: 404 })
+    }) as any
+    try {
+      const env: any = {
+        SLACK_BOT_TOKEN: 'xoxb-test',
+        REVIEW_CHANNEL_ID: 'C_REV',
+        HCA_CLIENT_ID: 'client-123',
+        HCA_CLIENT_SECRET: 'secret-123',
+        DB: fakeDb((sql) => {
+          if (sql.includes('FROM people WHERE user_id')) {
+            return admin ? { user_id: 'U0AEYDUCLKF', is_admin: 1 } : { user_id: 'U0AEYDUCLKF', is_admin: 0 }
+          }
+          if (sql.startsWith('INSERT INTO site_sessions')) return { changes: 1 }
+          if (sql.startsWith('DELETE FROM site_sessions')) return { changes: 0 }
+          return null
+        }),
+      }
+      const request = () =>
+        new Request('https://xmas.dino.icu/oauth/callback?code=abc&state=state-2', {
+          headers: {
+            cookie: 'xmas_oauth_state=state-2; xmas_oauth_flow=admin',
+            'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120.0 Safari/537.36',
+          },
+        })
+      const ok = await handleSiteRequest(request(), { env } as any)
+      expect(ok?.status).toBe(302)
+      expect(ok?.headers.get('location')).toBe('/admin')
+      expect(getSetCookies(ok!)).toContain('xmas_admin=')
+      await waitFor(() => chatCalls.length > 0)
+      expect(chatCalls[0].text).toContain('admin dashboard')
+
+      admin = false
+      const no = await handleSiteRequest(request(), { env } as any)
+      expect(no?.status).toBe(302)
+      expect(no?.headers.get('location')).toBe('/login?oauth_error=not_admin')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  test('oauth callback rejects a mismatched state', async () => {
+    let called = false
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () => {
+      called = true
+      return new Response('{}')
+    }) as any
+    try {
+      const env: any = {
+        HCA_CLIENT_ID: 'client-123',
+        HCA_CLIENT_SECRET: 'secret-123',
+        DB: fakeDb(() => null),
+      }
+      const res = await handleSiteRequest(
+        new Request('https://xmas.dino.icu/oauth/callback?code=abc&state=bad', {
+          headers: { cookie: 'xmas_oauth_state=good; xmas_oauth_flow=card' },
+        }),
+        { env } as any
+      )
+      expect(res?.status).toBe(302)
+      expect(res?.headers.get('location')).toBe('/card/find-slack?oauth_error=state')
+      expect(called).toBe(false)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})
+
 describe('review-channel activity notices', () => {
   test('a generated card hit posts the link and basic request details', async () => {
     const calls: any[] = []
@@ -83,7 +297,7 @@ describe('review-channel activity notices', () => {
       const request = new Request('https://xmas.dino.icu/card/U0AEYDUCLKF/1234', {
         headers: {
           'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0 Safari/537.36',
-          'x-forwarded-for': '8.8.8.8',
+          'x-forwarded-for': '1.1.1.1',
         },
       })
       const response = await handleSiteRequest(request, { env } as any)
@@ -96,7 +310,7 @@ describe('review-channel activity notices', () => {
       expect(calls[0].text).toContain('<@U0AEYDUCLKF>')
       expect(calls[0].text).toContain('https://xmas.dino.icu/card/U0AEYDUCLKF/1234')
       expect(calls[0].text).toContain('San Jose, California, United States')
-      expect(calls[0].text).toContain('8.8.8.8')
+      expect(calls[0].text).toContain('1.1.1.1')
       expect(calls[0].text).toContain('Chrome on macOS')
     } finally {
       restore()

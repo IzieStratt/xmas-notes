@@ -352,3 +352,32 @@ h1 { margin: 0.5rem 0 0; font-size: clamp(2.5rem, 6vw, 3rem); line-height: 1.05;
   .intro-steps, .intro-list { font-size: 1rem; }
 }
 .intro-main .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.95em; }
+
+/* --- card tab --- */
+.card-tab-art-wrap { margin: 1.75rem 0 0; }
+.card-tab-art { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 0.75rem; }
+.card-tab-action { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1rem; margin-top: 1.5rem; }
+.card-tab-cta { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; text-decoration: none; }
+.card-tab-hint { margin: 0; color: var(--muted); font-size: 0.95rem; line-height: 1.45; max-width: 26rem; }
+.card-tab-steps { margin-top: 2rem; border-top: 1px solid var(--line); }
+.card-tab-step { padding: 1rem 0 1.15rem; border-bottom: 1px solid var(--line); }
+.card-tab-step h2 { margin: 0; font-size: 1.15rem; font-weight: 600; letter-spacing: -0.012em; }
+.card-tab-step p { margin: 0.4rem 0 0; color: var(--muted); font-size: 1rem; line-height: 1.5; max-width: 38rem; }
+.card-tab-credit { margin: 1.5rem 0 0; color: var(--muted); font-size: 0.95rem; line-height: 1.5; }
+.card-tab-credit a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.card-tab-credit a:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 640px) {
+  .card-tab-art-wrap { margin-top: 1.25rem; }
+  .card-tab-action { gap: 0.65rem; margin-top: 1.25rem; }
+  .card-tab-cta { width: 100%; }
+  .card-tab-hint { font-size: 0.9rem; }
+  .card-tab-steps { margin-top: 1.5rem; }
+  .card-tab-step { padding: 0.85rem 0 1rem; }
+  .card-tab-step h2 { font-size: 1.05rem; }
+  .card-tab-step p { font-size: 0.95rem; }
+  .card-tab-credit { margin-top: 1.25rem; font-size: 0.88rem; }
+}
+
+/* --- Hack Club Auth login --- */
+.oauth-form .oauth-btn { display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 2.75rem; text-decoration: none; }
+.oauth-toggle { align-self: flex-start; min-height: 2rem; text-decoration: underline; text-underline-offset: 2px; }

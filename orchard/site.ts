@@ -47,10 +47,17 @@ import type { OrchardRuntime } from './env'
 
 const SESSION_COOKIE = 'xmas_admin'
 const CARD_COOKIE = 'xmas_card'
+const OAUTH_STATE_COOKIE = 'xmas_oauth_state'
+const OAUTH_FLOW_COOKIE = 'xmas_oauth_flow'
 const SESSION_DAYS = 7
 const CARD_SESSION_DAYS = 30
 const CODE_MINUTES = 10
 const MAX_CODE_ATTEMPTS = 5
+const HCA_AUTHORIZE_URL = 'https://auth.hackclub.com/oauth/authorize'
+const HCA_TOKEN_URL = 'https://auth.hackclub.com/oauth/token'
+const HCA_ME_URL = 'https://auth.hackclub.com/api/v1/me'
+const HCA_DEFAULT_CLIENT_ID = 'b6c1160a9f51d80aabd43c2ddc080966'
+const HCA_SCOPE = 'slack_id'
 const STARTED_AT = Date.now()
 let requestCount = 0
 let cpuBase: { usage: number; at: number } | null = null
@@ -93,6 +100,33 @@ function redirect(location: string, extra: Record<string, string> = {}): Respons
     status: 302,
     headers: { location, 'cache-control': 'no-store', ...SECURITY_HEADERS, ...extra },
   })
+}
+
+function redirectWithCookies(location: string, cookies: string[], extra: Record<string, string> = {}): Response {
+  const headers = new Headers({ location, 'cache-control': 'no-store', ...SECURITY_HEADERS, ...extra })
+  for (const cookie of cookies) headers.append('set-cookie', cookie)
+  return new Response(null, { status: 302, headers })
+}
+
+function oauthErrorText(code: string | null): string {
+  switch (code) {
+    case 'config':
+      return 'Hack Club Auth is not available right now. use the Slack code instead.'
+    case 'state':
+      return 'your sign-in expired before it finished. try again.'
+    case 'cancelled':
+      return 'Hack Club Auth sign-in was cancelled.'
+    case 'token':
+      return 'could not finish signing in with Hack Club Auth. try again.'
+    case 'no_slack':
+      return "your Hack Club account doesn't have a Slack account linked."
+    case 'not_admin':
+      return "that Hack Club account isn't an admin."
+    case 'unknown_user':
+      return "we couldn't find your Slack account."
+    default:
+      return ''
+  }
 }
 
 function sha256(value: string): string {
@@ -430,6 +464,28 @@ async function startLogin(env: Env, raw: string): Promise<Response> {
   return json({ ok: true })
 }
 
+async function issueAdminSession(env: Env, userId: string, secure: boolean): Promise<string> {
+  await env.DB.prepare('DELETE FROM site_sessions WHERE expires_at <= ?1').bind(nowIso()).run()
+  const token = crypto.randomBytes(32).toString('hex')
+  const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString()
+  await env.DB
+    .prepare('INSERT INTO site_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)')
+    .bind(sha256(token), userId, nowIso(), expiresAt)
+    .run()
+  return sessionCookie(token, SESSION_DAYS * 86400, secure)
+}
+
+async function issueCardSession(env: Env, userId: string, secure: boolean): Promise<string> {
+  await env.DB.prepare('DELETE FROM card_sessions WHERE expires_at <= ?1').bind(nowIso()).run()
+  const token = crypto.randomBytes(32).toString('hex')
+  const expiresAt = new Date(Date.now() + CARD_SESSION_DAYS * 86400_000).toISOString()
+  await env.DB
+    .prepare('INSERT INTO card_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)')
+    .bind(sha256(token), userId, nowIso(), expiresAt)
+    .run()
+  return cookieHeader(CARD_COOKIE, token, CARD_SESSION_DAYS * 86400, secure)
+}
+
 async function verifyLogin(env: Env, request: Request, url: URL, raw: string, code: string): Promise<Response> {
   const userId = await resolveAdminId(env, raw)
   if (!userId) return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
@@ -456,19 +512,9 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
       return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
     }
     await env.DB.prepare('DELETE FROM site_login_codes WHERE user_id = ?1').bind(userId).run()
-    await env.DB.prepare('DELETE FROM site_sessions WHERE expires_at <= ?1').bind(nowIso()).run()
-    const token = crypto.randomBytes(32).toString('hex')
-    const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString()
-    await env.DB
-      .prepare('INSERT INTO site_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)')
-      .bind(sha256(token), userId, nowIso(), expiresAt)
-      .run()
+    const cookie = await issueAdminSession(env, userId, isHttps(request, url))
     notifyAdminLogin(env, userId, request)
-    return json(
-      { ok: true },
-      200,
-      { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400, isHttps(request, url)) }
-    )
+    return json({ ok: true }, 200, { 'set-cookie': cookie })
   } catch (err) {
     console.error('site login verify failed', String(err))
     return json({ ok: false, error: 'Sign-in is unavailable right now.' }, 500)
@@ -587,22 +633,126 @@ async function verifyCardLogin(
       return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
     }
     await env.DB.prepare('DELETE FROM card_login_codes WHERE user_id = ?1').bind(userId).run()
-    await env.DB.prepare('DELETE FROM card_sessions WHERE expires_at <= ?1').bind(nowIso()).run()
-    const token = crypto.randomBytes(32).toString('hex')
-    const expiresAt = new Date(Date.now() + CARD_SESSION_DAYS * 86400_000).toISOString()
-    await env.DB
-      .prepare('INSERT INTO card_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)')
-      .bind(sha256(token), userId, nowIso(), expiresAt)
-      .run()
+    const cookie = await issueCardSession(env, userId, isHttps(request, url))
     notifyCardLogin(env, userId, request)
-    return json(
-      { ok: true, userId },
-      200,
-      { 'set-cookie': cookieHeader(CARD_COOKIE, token, CARD_SESSION_DAYS * 86400, isHttps(request, url)) }
-    )
+    return json({ ok: true, userId }, 200, { 'set-cookie': cookie })
   } catch (err) {
     console.error('card login verify failed', String(err))
     return json({ ok: false, error: 'Sign-in is unavailable right now.' }, 500)
+  }
+}
+
+async function handleOAuthStart(env: Env, request: Request, url: URL): Promise<Response> {
+  const flow = url.searchParams.get('flow') === 'admin' ? 'admin' : 'card'
+  const clientId = env.HCA_CLIENT_ID || HCA_DEFAULT_CLIENT_ID
+  if (!env.HCA_CLIENT_SECRET) {
+    return redirect(
+      flow === 'admin' ? '/login?oauth_error=config' : '/card/find-slack?oauth_error=config'
+    )
+  }
+  const state = crypto.randomBytes(24).toString('hex')
+  const secure = isHttps(request, url)
+  const authUrl = new URL(HCA_AUTHORIZE_URL)
+  authUrl.searchParams.set('client_id', clientId)
+  authUrl.searchParams.set('redirect_uri', `${url.origin}/oauth/callback`)
+  authUrl.searchParams.set('response_type', 'code')
+  authUrl.searchParams.set('scope', HCA_SCOPE)
+  authUrl.searchParams.set('state', state)
+  return redirectWithCookies(authUrl.toString(), [
+    cookieHeader(OAUTH_STATE_COOKIE, state, 600, secure),
+    cookieHeader(OAUTH_FLOW_COOKIE, flow, 600, secure),
+  ])
+}
+
+async function handleOAuthCallback(env: Env, request: Request, url: URL): Promise<Response> {
+  const cookies = parseCookies(request.headers.get('cookie'))
+  const flowCookie = cookies[OAUTH_FLOW_COOKIE] ?? ''
+  const flow = flowCookie === 'admin' ? 'admin' : 'card'
+  const secure = isHttps(request, url)
+  const clearCookies = [
+    cookieHeader(OAUTH_STATE_COOKIE, '', 0, secure),
+    cookieHeader(OAUTH_FLOW_COOKIE, '', 0, secure),
+  ]
+  const fail = (code: string): Response =>
+    redirectWithCookies(
+      `${flow === 'admin' ? '/login' : '/card/find-slack'}?oauth_error=${encodeURIComponent(code)}`,
+      clearCookies
+    )
+
+  if (url.searchParams.get('error')) return fail('cancelled')
+  const code = (url.searchParams.get('code') ?? '').trim()
+  const state = (url.searchParams.get('state') ?? '').trim()
+  const cookieState = cookies[OAUTH_STATE_COOKIE] ?? ''
+  if (
+    !code ||
+    !state ||
+    !cookieState ||
+    !flowCookie ||
+    state.length !== cookieState.length ||
+    !safeEqual(state, cookieState)
+  ) {
+    return fail('state')
+  }
+  const clientId = env.HCA_CLIENT_ID || HCA_DEFAULT_CLIENT_ID
+  const clientSecret = env.HCA_CLIENT_SECRET || ''
+  if (!clientSecret) return fail('config')
+
+  try {
+    const tokenBody = new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: `${url.origin}/oauth/callback`,
+      code,
+      grant_type: 'authorization_code',
+    })
+    const tokenRes = await fetch(HCA_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+      },
+      body: tokenBody.toString(),
+      signal: AbortSignal.timeout(8000),
+    })
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as { access_token?: string }
+    if (!tokenRes.ok || !tokenData.access_token) {
+      console.error('hca token exchange failed', String(tokenRes.status))
+      return fail('token')
+    }
+    const meRes = await fetch(HCA_ME_URL, {
+      headers: { authorization: `Bearer ${tokenData.access_token}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    })
+    const meData = (await meRes.json().catch(() => ({}))) as {
+      identity?: { slack_id?: unknown }
+    }
+    if (!meRes.ok) {
+      console.error('hca me failed', String(meRes.status))
+      return fail('token')
+    }
+    const slackId = String(meData?.identity?.slack_id ?? '').trim()
+    if (!slackId || !/^[UW][A-Z0-9]{8,}$/.test(slackId)) return fail('no_slack')
+
+    if (flow === 'admin') {
+      let person = await getPerson(env.DB, slackId)
+      if (!person && isOwner(env, slackId)) {
+        await ensurePerson(env.DB, slackId)
+        person = await getPerson(env.DB, slackId)
+      }
+      if (!person || !isAdmin(env, person)) return fail('not_admin')
+      const cookie = await issueAdminSession(env, slackId, secure)
+      notifyAdminLogin(env, slackId, request)
+      return redirectWithCookies('/admin', [cookie, ...clearCookies])
+    }
+
+    const userId = await resolveCardUserId(env, slackId)
+    if (!userId) return fail('unknown_user')
+    const cookie = await issueCardSession(env, userId, secure)
+    notifyCardLogin(env, userId, request)
+    return redirectWithCookies(`/card/${encodeURIComponent(userId)}`, [cookie, ...clearCookies])
+  } catch (err) {
+    console.error('oauth callback failed', String(err))
+    return fail('token')
   }
 }
 
@@ -1478,7 +1628,6 @@ function renderHomePage(loggedIn: boolean): string {
 <meta name="description" content="send christmas notes in the Hack Club Slack!">
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
 <link rel="stylesheet" href="${assetUrl('simple.css')}">
-<link rel="stylesheet" href="${assetUrl('card.css')}">
 </head>
 <body>
 <div class="shell">
@@ -1524,7 +1673,7 @@ function renderHomePage(loggedIn: boolean): string {
 </html>`
 }
 
-function renderLoginPage(): string {
+function renderLoginPage(errorMessage = ''): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1539,8 +1688,12 @@ function renderLoginPage(): string {
   <a class="back" href="/">← home</a>
   <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
   <h1>admin login</h1>
-  <p class="subtitle">only admins. we'll DM you a 6-digit code from the xmas notes bot.</p>
-  <form id="login-start-form" class="login-form" autocomplete="off">
+  <p class="subtitle">only admins. sign in with your Hack Club account.</p>
+  <div class="login-form oauth-form">
+    <a class="button oauth-btn" href="/oauth/start?flow=admin">sign in with Hack Club Auth</a>
+    <button type="button" class="link-btn oauth-toggle" id="login-slack-toggle">use a Slack code instead</button>
+  </div>
+  <form id="login-start-form" class="login-form hidden" autocomplete="off">
     <label class="field">
       <span>Slack member ID or name</span>
       <input class="input" id="login-identity" name="identity" placeholder="U0AEYDUCLKF or Jacob Navaratne" required>
@@ -1557,7 +1710,7 @@ function renderLoginPage(): string {
     <button class="button" id="login-verify-btn" type="submit">sign in</button>
     <button class="link-btn" id="login-back-btn" type="button">use a different account</button>
   </form>
-  <p class="error hidden" id="login-error" role="alert"></p>
+  <p class="error${errorMessage ? '' : ' hidden'}" id="login-error" role="alert">${errorMessage}</p>
   <div class="foot login-foot">
     <a href="/intro">what is this?</a>
     <a href="/status.json">status</a>
@@ -1643,40 +1796,34 @@ function cardCreditFooter(): string {
 }
 
 function cardTabContent(): string {
-  return `<div class="card-page card-tab">
-  <section class="card-hero">
-    <div class="card-hero-copy">
-      <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
-      <p class="kicker">your notes, on paper</p>
-      <h1>turn your notes into a christmas card</h1>
-      <p class="card-lede">you received christmas notes from people this year. now you can turn them into a printed, foldable card to keep or send.</p>
-      <p class="card-lede">the outside has the holiday cover, your name and everyone who sent you a note. open it up and your notes fill the double page inside. choose A5 or A4, pick a style and generate a print-ready PDF.</p>
-      <a class="button card-cta" href="/card/find-slack">open your card maker</a>
-      <p class="card-small">you'll sign in with your Slack member ID and a 6-digit code sent by the xmas notes bot. generated cards get a public random 4-digit link.</p>
-    </div>
-    <div class="card-art-wrap">
-      <img src="/site/card/card-3d.png" alt="A Christmas notes card, open to show the notes inside, with the red cover beside it" class="card-art">
-    </div>
-  </section>
-  <section class="card-info-grid">
-    <div class="card-panel card-info">
+  return `<img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
+  <h1>christmas card</h1>
+  <p class="subtitle">turn your notes into a printed, folded card.</p>
+  <figure class="card-tab-art-wrap">
+    <img src="/site/card/card-3d.png" alt="A christmas notes card, open to show example notes, with the red cover beside it" class="card-tab-art">
+  </figure>
+  <div class="card-tab-action">
+    <a class="button card-tab-cta" href="/card/find-slack">open your card maker</a>
+    <p class="card-tab-hint">sign in with Hack Club Auth, or use a Slack code as a backup. every generated card gets a public random 4-digit link.</p>
+  </div>
+  <div class="card-tab-steps">
+    <div class="card-tab-step">
       <h2>pick your notes</h2>
       <p>we show every note you received. untick any you don't want on the card, and put the rest in the order you like.</p>
     </div>
-    <div class="card-panel card-info">
+    <div class="card-tab-step">
       <h2>choose a style</h2>
       <p>pick the inside colour palette, note layout, text size and whether to show who each note was from.</p>
     </div>
-    <div class="card-panel card-info">
+    <div class="card-tab-step">
       <h2>print &amp; share</h2>
-      <p>choose A5 or A4, export resolution and optional fold marks, then generate your PDF. every card gets a random 4-digit public link.</p>
+      <p>choose A5 or A4, export resolution and optional fold marks, then generate your PDF. the outside has the holiday cover, your name and everyone who sent you a note; inside, your notes fill the double page.</p>
     </div>
-  </section>
-  ${cardCreditFooter()}
-</div>`
+  </div>
+  <p class="card-tab-credit">card design by <a href="https://www.trulle123.se/en/home/" target="_blank" rel="noopener">Trulle123</a>, licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.</p>`
 }
 
-function renderCardFindSlackPage(): string {
+function renderCardFindSlackPage(errorMessage = ''): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1695,8 +1842,12 @@ function renderCardFindSlackPage(): string {
     <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
     <p class="kicker">your card maker</p>
     <h1>find your notes</h1>
-    <p class="card-lede">enter your Slack member ID. we'll DM you a 6-digit code from the xmas notes bot.</p>
-    <form id="card-start-form" class="login-form" autocomplete="off">
+    <p class="card-lede">sign in with your Hack Club account to open the notes you received.</p>
+    <div class="login-form oauth-form">
+      <a class="button oauth-btn" href="/oauth/start?flow=card">sign in with Hack Club Auth</a>
+      <button type="button" class="link-btn oauth-toggle" id="card-slack-toggle">use a Slack code instead</button>
+    </div>
+    <form id="card-start-form" class="login-form hidden" autocomplete="off">
       <label class="field">
         <span>Slack member ID</span>
         <input class="input" id="card-slack-id" name="slack_id" placeholder="U0123456789" required>
@@ -1713,7 +1864,7 @@ function renderCardFindSlackPage(): string {
       <button class="button" id="card-verify-btn" type="submit">open my card maker</button>
       <button class="link-btn" id="card-back-btn" type="button">use a different Slack ID</button>
     </form>
-    <p class="error hidden" id="card-error" role="alert"></p>
+    <p class="error${errorMessage ? '' : ' hidden'}" id="card-error" role="alert">${errorMessage}</p>
   </section>
   ${cardCreditFooter()}
 </main>
@@ -1975,11 +2126,17 @@ export async function handleSiteRequest(
     if (!body) return json({ ok: false, error: 'Bad request' }, 400)
     return createCardGeneration(env, session, body, request, url)
   }
+  if (method === 'GET' && pathname === '/oauth/start') {
+    return handleOAuthStart(env, request, url)
+  }
+  if (method === 'GET' && pathname === '/oauth/callback') {
+    return handleOAuthCallback(env, request, url)
+  }
   if (method === 'GET' && pathname === '/card') {
     return redirect('/#card')
   }
   if (method === 'GET' && pathname === '/card/find-slack') {
-    return html(renderCardFindSlackPage())
+    return html(renderCardFindSlackPage(oauthErrorText(url.searchParams.get('oauth_error'))))
   }
   const cardFileMatch = pathname.match(/^\/card\/([A-Za-z0-9]+)\/(\d{4})$/)
   if (method === 'GET' && cardFileMatch) {
@@ -2047,7 +2204,7 @@ export async function handleSiteRequest(
   if (method === 'GET' && pathname === '/login') {
     const session = await currentSession(env, request)
     if (session) return redirect('/admin')
-    return html(renderLoginPage())
+    return html(renderLoginPage(oauthErrorText(url.searchParams.get('oauth_error'))))
   }
   if (method === 'GET' && pathname === '/intro') {
     return html(renderIntroPage())

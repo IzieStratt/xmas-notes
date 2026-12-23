@@ -37,6 +37,8 @@ export async function createOrchardRuntime(
     DEMO_CHANNEL_ID: process.env.DEMO_CHANNEL_ID ?? 'C0CQWJ5HWDT',
     BUILD_TAG: process.env.BUILD_TAG ?? '',
     HACKCLUB_AI_API_KEY: process.env.HACKCLUB_AI_API_KEY ?? '',
+    HCA_CLIENT_ID: process.env.HCA_CLIENT_ID ?? 'b6c1160a9f51d80aabd43c2ddc080966',
+    HCA_CLIENT_SECRET: process.env.HCA_CLIENT_SECRET ?? '',
   } as Env
   return {
     env,

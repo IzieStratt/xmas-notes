@@ -373,5 +373,14 @@
       startForm.classList.remove('hidden')
       document.getElementById('login-identity').focus()
     })
+    const slackToggle = document.getElementById('login-slack-toggle')
+    if (slackToggle) {
+      slackToggle.addEventListener('click', () => {
+        clearError()
+        startForm.classList.remove('hidden')
+        slackToggle.classList.add('hidden')
+        document.getElementById('login-identity').focus()
+      })
+    }
   }
 })()

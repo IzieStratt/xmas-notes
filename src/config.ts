@@ -15,6 +15,9 @@ export interface Env {
   // Hack Club AI API key (https://ai.hackclub.com). Optional: AI review is
   // skipped gracefully until this is set.
   HACKCLUB_AI_API_KEY?: string
+  // Hack Club Auth OAuth app (https://auth.hackclub.com).
+  HCA_CLIENT_ID?: string
+  HCA_CLIENT_SECRET?: string
 }
 
 export function nowIso(): string {

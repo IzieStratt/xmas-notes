@@ -141,10 +141,15 @@ async function main(): Promise<void> {
       })
       const response =
         (await handleSiteRequest(request, runtime)) ?? (await worker.fetch(request, runtime.env, makeContext()))
-      const outHeaders: Record<string, string> = {}
+      const outHeaders: Record<string, string | string[]> = {}
+      const h = response.headers as Headers & { getSetCookie?: () => string[] }
+      const setCookies = typeof h.getSetCookie === 'function' ? h.getSetCookie() : []
       response.headers.forEach((value, key) => {
+        if (key.toLowerCase() === 'set-cookie') return
         outHeaders[key] = value
       })
+      if (setCookies.length > 0) outHeaders['set-cookie'] = setCookies
+      else if (response.headers.get('set-cookie')) outHeaders['set-cookie'] = response.headers.get('set-cookie') as string
       if (!isLocalHost(host) && !outHeaders['strict-transport-security']) {
         outHeaders['strict-transport-security'] = 'max-age=31536000; includeSubDomains'
       }

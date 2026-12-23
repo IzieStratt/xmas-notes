@@ -82,6 +82,15 @@
       startForm.classList.remove('hidden')
       document.getElementById('card-slack-id').focus()
     })
+    const slackToggle = document.getElementById('card-slack-toggle')
+    if (slackToggle) {
+      slackToggle.addEventListener('click', () => {
+        clearError()
+        startForm.classList.remove('hidden')
+        slackToggle.classList.add('hidden')
+        document.getElementById('card-slack-id').focus()
+      })
+    }
   }
 
   // --- card maker ---
