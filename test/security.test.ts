@@ -11,7 +11,7 @@ import {
   CODES_PER_USER_PER_DAY,
   FAILED_CODES_PER_IP_PER_DAY,
   CARD_MISSES_PER_IP_PER_HOUR,
-} from '../orchard/rate'
+} from '../src/rate'
 
 const ADMIN = 'USECADMIN1'
 const MAKER = 'USECMAKER1'

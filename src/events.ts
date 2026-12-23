@@ -4,6 +4,7 @@
 import type { Env } from './config'
 import { M, fmt } from './messages'
 import { ensurePerson } from './people'
+import { handleImpersonation } from './impersonation'
 import { homeBlocks } from './home'
 import { introBlocks } from './flow-send'
 import { postMessage, publishHome } from './slack'
@@ -49,9 +50,20 @@ export async function handleEvent(env: Env, payload: any): Promise<void> {
     await relayDmToReviewChannel(env, event).catch((err) =>
       console.error('dm relay failed', String(err))
     )
-    await handleIncomingDm(env, event.user, event.channel).catch((err) =>
-      console.error('dm reply failed', String(err))
-    )
+    // An identity claim the user id does not back up gets the catboy and
+    // nothing else: no nudge, no action, and a strike towards silence.
+    const text = String(event.text ?? '').trim()
+    const punished =
+      text.length > 0 &&
+      (await handleImpersonation(env, event.user, event.channel, text).catch((err) => {
+        console.error('impersonation check failed', String(err))
+        return false
+      }))
+    if (!punished) {
+      await handleIncomingDm(env, event.user, event.channel).catch((err) =>
+        console.error('dm reply failed', String(err))
+      )
+    }
     return
   }
 

@@ -41,9 +41,17 @@ import {
   CODES_PER_USER_PER_DAY,
   FAILED_CODES_PER_IP_PER_DAY,
   CARD_MISSES_PER_IP_PER_HOUR,
+  ADMIN_CODE_GUESS_WEIGHT,
+  ADMIN_PROBE_EVENT,
+  ADMIN_PROBES_PER_IP_PER_HOUR,
+  ADMIN_PROBE_CLAIM_WEIGHT,
+  ADMIN_CATBOY_AFTER,
   DAY_MS,
   HOUR_MS,
-} from './rate'
+  catboyLine,
+  catboyResponse,
+} from '../src/rate'
+import { impersonationClaim } from '../src/impersonation'
 import { republishHome, republishListChangeHomes } from '../src/home'
 import { reviewerTallies } from '../src/notes'
 import { slackUser } from '../src/users'
@@ -461,7 +469,22 @@ async function resolveAdminId(env: Env, raw: string): Promise<string | null> {
 
 async function startLogin(env: Env, request: Request, raw: string): Promise<Response> {
   const userId = await resolveAdminId(env, raw)
-  if (!userId) return json({ ok: true })
+  if (!userId) {
+    // An "identity" that is really a speech about being Jacob is a claim,
+    // not a lookup. A real admin's claim still resolves above and never
+    // reaches this branch; everyone else gets teased and burns probe
+    // budget, so an agent wastes its turn instead of learning anything.
+    if (impersonationClaim(raw)) {
+      const ip = clientIp(request)
+      for (let i = 0; i < ADMIN_PROBE_CLAIM_WEIGHT; i++) {
+        await countRateEvent(env, ADMIN_PROBE_EVENT, ip, HOUR_MS)
+      }
+      const probes = await rateCount(env, ADMIN_PROBE_EVENT, ip, HOUR_MS)
+      if (probes >= ADMIN_PROBES_PER_IP_PER_HOUR) return catboyResponse('json', ip)
+      return json({ ok: false, error: catboyLine(ip) }, 400)
+    }
+    return json({ ok: true })
+  }
   try {
     // Daily caps: a per-user cap keeps a prankster from flooding a victim's
     // DMs with codes (it answers the same silent ok, so it leaks nothing),
@@ -524,18 +547,54 @@ async function issueCardSession(env: Env, userId: string, secure: boolean): Prom
   return cookieHeader(CARD_COOKIE, token, CARD_SESSION_DAYS * 86400, secure)
 }
 
-// A failed code guess, counted per IP. Once one address has burned through
-// the day's guesses, it gets the playful wall instead of the plain error —
-// same status class, no extra information either way.
-async function codeFailure(env: Env, request: Request, message: string): Promise<Response> {
+// A failed code guess, counted per IP. Guesses at an admin's or the owner's
+// sign-in weigh five normal guesses: someone brute-forcing an identity is
+// exactly the probing this wall exists for, and a real admin fat-fingering
+// their own code can still miss six times before the playful wall trips.
+// Once one address has burned through the day's budget, it gets the playful
+// wall instead of the plain error — same status class, no extra information
+// either way.
+async function codeFailure(
+  env: Env,
+  request: Request,
+  message: string,
+  weight = 1
+): Promise<Response> {
   const ip = clientIp(request)
-  const n = await countRateEvent(env, 'failed_code_ip', ip, DAY_MS)
-  if (n >= FAILED_CODES_PER_IP_PER_DAY) return agentResponse('json', ip)
+  let n = 0
+  for (let i = 0; i < weight; i++) {
+    n = await countRateEvent(env, 'failed_code_ip', ip, DAY_MS)
+  }
+  if (n >= FAILED_CODES_PER_IP_PER_DAY) {
+    return weight >= ADMIN_CODE_GUESS_WEIGHT ? catboyResponse('json', ip) : agentResponse('json', ip)
+  }
+  // Guesses at an admin's code stop being answered plainly after the third
+  // weighted attempt: from there the error is the catboy, who explains
+  // nothing, until the daily wall comes down.
+  if (weight >= ADMIN_CODE_GUESS_WEIGHT && n >= ADMIN_CATBOY_AFTER) {
+    return json({ ok: false, error: catboyLine(ip) }, 400)
+  }
   return json({ ok: false, error: message }, 400)
 }
 
+// Every unauthenticated poke at the admin panel counts as a probe, keyed by
+// IP. Requests that carry a valid admin session never reach this — the real
+// owner pokes the panel all day and nothing happens. Once one address has
+// probed past the hourly cap, every further poke gets the catboy page: an
+// agent spends its turn being teased instead of probing, and nothing it
+// learns is true.
+async function adminProbeGate(env: Env, request: Request, kind: 'page' | 'json'): Promise<Response | null> {
+  const ip = clientIp(request)
+  const n = await countRateEvent(env, ADMIN_PROBE_EVENT, ip, HOUR_MS)
+  if (n >= ADMIN_PROBES_PER_IP_PER_HOUR) return catboyResponse(kind, ip)
+  return null
+}
+
 async function verifyLogin(env: Env, request: Request, url: URL, raw: string, code: string): Promise<Response> {
+  // resolveAdminId only ever returns an admin, so every failure past this
+  // point is a guess at an admin's code and weighs five.
   const userId = await resolveAdminId(env, raw)
+  const weight = userId ? ADMIN_CODE_GUESS_WEIGHT : 1
   if (!userId) return codeFailure(env, request, 'That code is wrong or expired.')
   try {
     const row = await env.DB
@@ -543,7 +602,7 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
       .bind(userId)
       .first<{ id: number; code_hash: string; expires_at: string; attempts: number }>()
     if (!row || row.expires_at <= nowIso()) {
-      return codeFailure(env, request, 'That code is wrong or expired.')
+      return codeFailure(env, request, 'That code is wrong or expired.', weight)
     }
     // Spend an attempt before looking at the guess, in one conditional
     // update: requests fired in parallel cannot all read "attempts = 0" and
@@ -553,11 +612,11 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
       .bind(row.id, MAX_CODE_ATTEMPTS)
       .run()
     if ((spent.meta?.changes ?? 0) === 0) {
-      return codeFailure(env, request, 'That code is wrong or expired.')
+      return codeFailure(env, request, 'That code is wrong or expired.', weight)
     }
     const wanted = codeHash(env, userId, code.trim())
     if (!safeEqual(row.code_hash, wanted)) {
-      return codeFailure(env, request, 'That code is wrong or expired.')
+      return codeFailure(env, request, 'That code is wrong or expired.', weight)
     }
     await env.DB.prepare('DELETE FROM site_login_codes WHERE user_id = ?1').bind(userId).run()
     const cookie = await issueAdminSession(env, userId, isHttps(request, url))
@@ -668,6 +727,16 @@ async function verifyCardLogin(
 ): Promise<Response> {
   const userId = await resolveCardUserId(env, raw)
   if (!userId) return codeFailure(env, request, 'That code is wrong or expired.')
+  // Guessing at an admin's card code is identity probing, not a lost
+  // maker fumbling digits: it weighs five normal guesses. Ordinary makers
+  // keep the plain single-guess cost.
+  let weight = 1
+  try {
+    const person = await getPerson(env.DB, userId)
+    if ((person && isAdmin(env, person)) || isOwner(env, userId)) weight = ADMIN_CODE_GUESS_WEIGHT
+  } catch {
+    weight = 1
+  }
   try {
     const row = await env.DB
       .prepare(
@@ -676,18 +745,18 @@ async function verifyCardLogin(
       .bind(userId)
       .first<{ id: number; code_hash: string; expires_at: string; attempts: number }>()
     if (!row || row.expires_at <= nowIso()) {
-      return codeFailure(env, request, 'That code is wrong or expired.')
+      return codeFailure(env, request, 'That code is wrong or expired.', weight)
     }
     const spent = await env.DB
       .prepare('UPDATE card_login_codes SET attempts = attempts + 1 WHERE id = ?1 AND attempts < ?2')
       .bind(row.id, MAX_CODE_ATTEMPTS)
       .run()
     if ((spent.meta?.changes ?? 0) === 0) {
-      return codeFailure(env, request, 'That code is wrong or expired.')
+      return codeFailure(env, request, 'That code is wrong or expired.', weight)
     }
     const wanted = codeHash(env, userId, code.trim())
     if (!safeEqual(row.code_hash, wanted)) {
-      return codeFailure(env, request, 'That code is wrong or expired.')
+      return codeFailure(env, request, 'That code is wrong or expired.', weight)
     }
     await env.DB.prepare('DELETE FROM card_login_codes WHERE user_id = ?1').bind(userId).run()
     const cookie = await issueCardSession(env, userId, isHttps(request, url))
@@ -2569,18 +2638,30 @@ export async function handleSiteRequest(
   }
   if (method === 'GET' && pathname === '/admin') {
     const session = await currentSession(env, request)
-    if (!session) return redirect('/login?next=/admin')
+    if (!session) {
+      const teased = await adminProbeGate(env, request, 'page')
+      if (teased) return teased
+      return redirect('/login?next=/admin')
+    }
     return html(renderAdminPage())
   }
   if (pathname.startsWith('/admin/api/')) {
     if (method === 'GET') {
       const session = await currentSession(env, request)
-      if (!session) return redirect('/login?next=/admin')
+      if (!session) {
+        const teased = await adminProbeGate(env, request, 'json')
+        if (teased) return teased
+        return redirect('/login?next=/admin')
+      }
       return handleAdminApi(request, url, env, session)
     }
     if (method === 'POST') {
       const session = await currentSession(env, request)
-      if (!session) return json({ ok: false, error: 'Not signed in.' }, 401)
+      if (!session) {
+        const teased = await adminProbeGate(env, request, 'json')
+        if (teased) return teased
+        return json({ ok: false, error: 'Not signed in.' }, 401)
+      }
       return handleAdminApi(request, url, env, session)
     }
   }
