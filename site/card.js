@@ -14,6 +14,16 @@
   function el(id) {
     return document.getElementById(id)
   }
+  document.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target
+      if (img && img.tagName === 'IMG' && img.classList && img.classList.contains('card-prev-emoji')) {
+        img.replaceWith(document.createTextNode(img.getAttribute('data-fallback') || ''))
+      }
+    },
+    true
+  )
 
   // --- find-slack login ---
   const startForm = document.getElementById('card-start-form')
@@ -202,12 +212,27 @@
     return [left, right]
   }
 
+  function previewBodyHtml(raw) {
+    const text = String(raw || '')
+    let out = ''
+    let last = 0
+    for (const m of text.matchAll(/:([a-zA-Z0-9_+-]+):/g)) {
+      const idx = m.index || 0
+      out += esc(text.slice(last, idx))
+      const name = String(m[1] || '')
+      out += `<img class="card-prev-emoji" src="https://cachet.hackclub.com/emojis/${encodeURIComponent(name)}/r" alt="" data-fallback="${esc(m[0])}">`
+      last = idx + m[0].length
+    }
+    out += esc(text.slice(last))
+    return out
+  }
+
   function previewNoteHtml(n, noteStyle, showSenders) {
     const sender = showSenders && n.sender ? `<div class="card-prev-note-to">from ${esc(n.sender)}</div>` : ''
     if (noteStyle === 'compact' && showSenders && n.sender) {
-      return `<div class="card-prev-note compact"><div class="card-prev-note-body"><span class="card-prev-inline-sender">${esc(n.sender)}:</span> ${esc(n.body || '')}</div></div>`
+      return `<div class="card-prev-note compact"><div class="card-prev-note-body"><span class="card-prev-inline-sender">${esc(n.sender)}:</span> ${previewBodyHtml(n.body)}</div></div>`
     }
-    return `<div class="card-prev-note ${noteStyle}">${sender}<div class="card-prev-note-body">${esc(n.body || '')}</div></div>`
+    return `<div class="card-prev-note ${noteStyle}">${sender}<div class="card-prev-note-body">${previewBodyHtml(n.body)}</div></div>`
   }
 
   function renderPreview() {

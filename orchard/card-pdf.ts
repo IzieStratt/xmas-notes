@@ -6,6 +6,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { PDFDocument, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib'
 import fontkit from '@pdf-lib/fontkit'
+import {
+  emojiShortcodesIn,
+  resolveCardEmojis,
+  type CardEmojiAsset,
+} from './card-emojis'
 
 export interface CardOptions {
   paper: 'a4' | 'a5'
@@ -213,7 +218,6 @@ export function cleanCardBody(raw: string): string {
     .replace(/(^|[\s(])_([^_\n]+)_/g, '$1$2')
     .replace(/(^|[\s(])~([^~\n]+)~/g, '$1$2')
     .replace(/`([^`\n]+)`/g, '$1')
-    .replace(/:[a-z0-9_+-]+:/gi, ' ')
     .replace(/[ \t]{2,}/g, ' ')
     .trim()
 }
@@ -284,9 +288,21 @@ function drawBackAddress(
   })
 }
 
+interface EmojiHandle {
+  image: PDFImage
+  aspect: number
+}
+
+type EmojiMap = Map<string, EmojiHandle>
+
+type InlineSegment =
+  | { type: 'text'; text: string }
+  | { type: 'emoji'; name: string; handle: EmojiHandle }
+
 interface LinePiece {
   kind: 'sender' | 'body' | 'compact' | 'divider'
-  text: string
+  text?: string
+  segments?: InlineSegment[]
   prefix?: string
   height: number
   size: number
@@ -304,6 +320,130 @@ interface PlacedLine extends LinePiece {
   top: number
 }
 
+function emojiBox(handle: EmojiHandle, size: number): { width: number; height: number } {
+  const height = size * 1.02
+  return { width: height * handle.aspect, height }
+}
+
+function pushTextSegment(segments: InlineSegment[], text: string): void {
+  if (!text) return
+  const last = segments[segments.length - 1]
+  if (last && last.type === 'text') last.text += text
+  else segments.push({ type: 'text', text })
+}
+
+function appendSegment(segments: InlineSegment[], segment: InlineSegment): void {
+  if (segment.type === 'text') pushTextSegment(segments, segment.text)
+  else segments.push(segment)
+}
+
+function parseWord(raw: string, charset: Set<number>, emoji: EmojiMap): InlineSegment[] {
+  const segments: InlineSegment[] = []
+  let last = 0
+  for (const match of raw.matchAll(/:([a-zA-Z0-9_+-]+):/g)) {
+    const start = match.index ?? 0
+    if (start > last) {
+      const text = cleanTextForFont(raw.slice(last, start), charset)
+      if (text) pushTextSegment(segments, text)
+    }
+    const name = String(match[1] ?? '').toLowerCase()
+    const handle = emoji.get(name)
+    if (handle) {
+      segments.push({ type: 'emoji', name, handle })
+    } else {
+      const text = cleanTextForFont(match[0], charset)
+      if (text) pushTextSegment(segments, text)
+    }
+    last = start + match[0].length
+  }
+  if (last < raw.length) {
+    const text = cleanTextForFont(raw.slice(last), charset)
+    if (text) pushTextSegment(segments, text)
+  }
+  return segments
+}
+
+function measureSegments(segments: InlineSegment[], font: PDFFont, size: number): number {
+  let width = 0
+  for (const segment of segments) {
+    if (segment.type === 'text') width += font.widthOfTextAtSize(segment.text, size)
+    else width += emojiBox(segment.handle, size).width
+  }
+  return width
+}
+
+function wrapInline(
+  text: string,
+  font: PDFFont,
+  size: number,
+  maxWidth: number,
+  charset: Set<number>,
+  emoji: EmojiMap,
+  firstMaxWidth = maxWidth
+): InlineSegment[][] {
+  const lines: InlineSegment[][] = []
+  let firstLinePending = true
+  const limit = () => (firstLinePending ? firstMaxWidth : maxWidth)
+  const pushLine = (segments: InlineSegment[]) => {
+    lines.push(segments)
+    firstLinePending = false
+  }
+  const spaceWidth = font.widthOfTextAtSize(' ', size)
+  for (const para of text.split('\n')) {
+    const rawWords = para.split(/\s+/).filter(Boolean)
+    if (rawWords.length === 0) {
+      if (lines.length > 0 && (lines[lines.length - 1]?.length ?? 0) > 0) pushLine([])
+      continue
+    }
+    let line: InlineSegment[] = []
+    let lineWidth = 0
+    const commit = () => {
+      if (line.length > 0) {
+        pushLine(line)
+        line = []
+        lineWidth = 0
+      }
+    }
+    for (const rawWord of rawWords) {
+      const word = parseWord(rawWord, charset, emoji)
+      if (word.length === 0) continue
+      const wordWidth = measureSegments(word, font, size)
+      const needed = line.length > 0 ? spaceWidth + wordWidth : wordWidth
+      if (lineWidth + needed <= limit() + 0.01) {
+        if (line.length > 0) pushTextSegment(line, ' ')
+        for (const segment of word) appendSegment(line, segment)
+        lineWidth += needed
+        continue
+      }
+      if (line.length > 0) commit()
+      if (wordWidth <= limit() + 0.01) {
+        for (const segment of word) appendSegment(line, segment)
+        lineWidth = wordWidth
+        continue
+      }
+      // A single word wider than the box: break between characters/emoji.
+      for (const segment of word) {
+        if (segment.type === 'emoji') {
+          const width = emojiBox(segment.handle, size).width
+          if (line.length > 0 && lineWidth + width > limit() + 0.01) commit()
+          appendSegment(line, segment)
+          lineWidth += width
+        } else {
+          for (const ch of segment.text) {
+            const width = font.widthOfTextAtSize(ch, size)
+            if (line.length > 0 && lineWidth + width > limit() + 0.01) commit()
+            pushTextSegment(line, ch)
+            lineWidth += width
+          }
+        }
+      }
+    }
+    commit()
+  }
+  while (lines.length > 1 && (lines[lines.length - 1]?.length ?? 0) === 0) lines.pop()
+  return lines.length > 0 ? lines : [[]]
+}
+
 function buildNoteLinePieces(
   notes: CardNote[],
   font: PDFFont,
@@ -314,79 +454,65 @@ function buildNoteLinePieces(
     showSenders: boolean
     noteStyle: CardOptions['noteStyle']
     boxWidth: number
+    emoji: EmojiMap
   }
 ): LinePiece[][] {
-  const { bodySize, senderSize, showSenders, noteStyle, boxWidth } = opts
+  const { bodySize, senderSize, showSenders, noteStyle, boxWidth, emoji } = opts
   const bodyLineH = bodySize * 1.22
   const senderLineH = senderSize * 1.32
   const cleaned = notes.map((n) => ({
     sender: cleanTextForFont(n.sender || (n.anonymous ? 'anon' : ''), charset),
-    body: cleanTextForFont(n.body || '', charset),
+    body: String(n.body ?? ''),
   }))
   return cleaned.map((n, idx) => {
     const pieces: LinePiece[] = []
-    const bodyLinesBase = n.body ? n.body.split('\n') : ['']
+    const pushSender = () => {
+      if (!n.sender) return
+      for (const line of wrapText(n.sender, font, senderSize, boxWidth)) {
+        pieces.push({ kind: 'sender', text: line, height: senderLineH, size: senderSize })
+      }
+    }
+    const pushBody = (firstMaxWidth?: number) => {
+      for (const segments of wrapInline(n.body, font, bodySize, boxWidth, charset, emoji, firstMaxWidth)) {
+        pieces.push({ kind: 'body', segments, height: bodyLineH, size: bodySize })
+      }
+    }
     if (noteStyle === 'compact' && showSenders && n.sender) {
       const prefix = `${n.sender}: `
       const prefixW = font.widthOfTextAtSize(prefix, bodySize)
       if (prefixW < boxWidth * 0.75) {
-        const firstMax = Math.max(24, boxWidth - prefixW)
-        const allWords = bodyLinesBase.join(' ').split(/\s+/).filter(Boolean)
-        let first = ''
-        let rest: string[] = []
-        let i = 0
-        for (; i < allWords.length; i++) {
-          const word = allWords[i] ?? ''
-          const cand = first ? first + ' ' + word : word
-          if (font.widthOfTextAtSize(cand, bodySize) <= firstMax) first = cand
-          else break
-        }
-        if (!first && allWords.length > 0) {
-          // first word too long for remaining width: wrap from scratch
-          const wrapped = wrapText(bodyLinesBase.join(' '), font, bodySize, boxWidth)
-          if (wrapped.length > 0) {
-            pieces.push({ kind: 'sender', text: n.sender, height: senderLineH, size: senderSize })
-            for (const l of wrapped) pieces.push({ kind: 'body', text: l, height: bodyLineH, size: bodySize })
-            return pieces
-          }
-        }
-        const firstText = first
-        pieces.push({ kind: 'compact', text: firstText, prefix, height: bodyLineH, size: bodySize })
-        if (i < allWords.length) rest = allWords.slice(i)
-        if (rest.length > 0) {
-          for (const l of wrapText(rest.join(' '), font, bodySize, boxWidth)) {
-            pieces.push({ kind: 'body', text: l, height: bodyLineH, size: bodySize })
-          }
-        }
-        for (let k = 1; k < bodyLinesBase.length; k++) {
-          const line = bodyLinesBase[k] ?? ''
-          if (line.trim()) {
-            for (const l of wrapText(line, font, bodySize, boxWidth)) {
-              pieces.push({ kind: 'body', text: l, height: bodyLineH, size: bodySize })
-            }
-          }
+        const bodyLines = wrapInline(
+          n.body,
+          font,
+          bodySize,
+          boxWidth,
+          charset,
+          emoji,
+          Math.max(24, boxWidth - prefixW)
+        )
+        pieces.push({
+          kind: 'compact',
+          prefix,
+          segments: bodyLines[0] ?? [],
+          height: bodyLineH,
+          size: bodySize,
+        })
+        for (let i = 1; i < bodyLines.length; i++) {
+          pieces.push({ kind: 'body', segments: bodyLines[i] ?? [], height: bodyLineH, size: bodySize })
         }
       } else {
-        pieces.push({ kind: 'sender', text: n.sender, height: senderLineH, size: senderSize })
-        for (const l of wrapText(n.body, font, bodySize, boxWidth)) {
-          pieces.push({ kind: 'body', text: l, height: bodyLineH, size: bodySize })
-        }
+        pushSender()
+        pushBody()
       }
     } else {
-      if (showSenders && n.sender) {
-        for (const l of wrapText(n.sender, font, senderSize, boxWidth)) {
-          pieces.push({ kind: 'sender', text: l, height: senderLineH, size: senderSize })
-        }
-      }
-      for (const l of wrapText(n.body, font, bodySize, boxWidth)) {
-        pieces.push({ kind: 'body', text: l, height: bodyLineH, size: bodySize })
-      }
+      if (showSenders && n.sender) pushSender()
+      pushBody()
     }
     const gap = noteStyle === 'compact' ? 4.5 : 8.5
     if (noteStyle === 'dividers' && idx < cleaned.length - 1) {
       pieces.push({ kind: 'divider', text: '', height: gap + 4, size: bodySize })
     } else {
-      pieces.push({ kind: 'body', text: '', height: gap, size: bodySize })
+      pieces.push({ kind: 'body', segments: [], text: '', height: gap, size: bodySize })
     }
     return pieces
   })
@@ -412,6 +538,7 @@ function fitNotes(
     senderRatio: number
     showSenders: boolean
     noteStyle: CardOptions['noteStyle']
+    emoji: EmojiMap
   },
   boxes: ContentBox[]
 ): PlacedLine[][] | null {
@@ -426,6 +553,7 @@ function fitNotes(
       showSenders: opts.showSenders,
       noteStyle: opts.noteStyle,
       boxWidth,
+      emoji: opts.emoji,
     })
 
     // Prefer a balanced left/right split of whole notes so a short card fills
@@ -490,6 +618,7 @@ export function renderCardPdf(input: {
   toName: string
   notes: CardNote[]
   options: CardOptions
+  emojiAssets?: Map<string, CardEmojiAsset>
 }): Promise<Uint8Array> {
   const job = renderQueue.then(() => renderCardPdfNow(input))
   renderQueue = job.catch(() => undefined)
@@ -500,6 +629,7 @@ async function renderCardPdfNow(input: {
   toName: string
   notes: CardNote[]
   options: CardOptions
+  emojiAssets?: Map<string, CardEmojiAsset>
 }): Promise<Uint8Array> {
   const options = input.options
   const pdf = await PDFDocument.create()
@@ -514,6 +644,26 @@ async function renderCardPdfNow(input: {
   const W = isA5 ? A4_W / Math.SQRT2 : A4_W
   const H = isA5 ? A4_H / Math.SQRT2 : A4_H
   const s = W / A4_W
+
+  // Resolve Slack emoji shortcodes through Cachet and embed the images once.
+  let emojiAssets = input.emojiAssets
+  if (!emojiAssets) {
+    const names = new Set<string>()
+    for (const note of input.notes) {
+      for (const name of emojiShortcodesIn(note.body ?? '')) names.add(name)
+    }
+    emojiAssets = names.size > 0 ? await resolveCardEmojis(names) : new Map<string, CardEmojiAsset>()
+  }
+  const emoji: EmojiMap = new Map()
+  for (const [name, asset] of emojiAssets) {
+    try {
+      const image =
+        asset.format === 'jpg' ? await pdf.embedJpg(asset.bytes) : await pdf.embedPng(asset.bytes)
+      emoji.set(name.toLowerCase(), { image, aspect: image.width / image.height })
+    } catch (err) {
+      console.error('card emoji embed failed', name, String(err))
+    }
+  }
 
   // --- page 1: back (left half) + front (right half) ---
   const page1 = pdf.addPage([W, H])
@@ -572,6 +722,7 @@ async function renderCardPdfNow(input: {
       senderRatio: 0.82,
       showSenders: options.showSenders,
       noteStyle: options.noteStyle,
+      emoji,
     },
     boxes
   )
@@ -581,17 +732,17 @@ async function renderCardPdfNow(input: {
       input.notes,
       font,
       charset,
-      { baseSize: Math.max(2.6, 5.5 * s), senderRatio: 0.82, showSenders: options.showSenders, noteStyle: options.noteStyle },
+      { baseSize: Math.max(2.6, 5.5 * s), senderRatio: 0.82, showSenders: options.showSenders, noteStyle: options.noteStyle, emoji },
       boxes
     )
     if (tiny) {
       for (let b = 0; b < boxes.length; b++) {
-        for (const line of tiny[b] ?? []) drawLinePiece(page2, font, line, boxes[b]!, style, H)
+        for (const line of tiny[b] ?? []) drawLinePiece(page2, font, line, boxes[b]!, style, H, emoji)
       }
     }
   } else {
     for (let b = 0; b < boxes.length; b++) {
-      for (const line of fitted[b] ?? []) drawLinePiece(page2, font, line, boxes[b]!, style, H)
+      for (const line of fitted[b] ?? []) drawLinePiece(page2, font, line, boxes[b]!, style, H, emoji)
     }
   }
 
@@ -622,13 +773,52 @@ async function renderCardPdfNow(input: {
   return await pdf.save()
 }
 
+function drawSegments(
+  page: PDFPage,
+  font: PDFFont,
+  segments: InlineSegment[],
+  opts: {
+    x: number
+    top: number
+    size: number
+    color: [number, number, number]
+    pageH: number
+  }
+): void {
+  let x = opts.x
+  const baseline = opts.pageH - (opts.top + opts.size * 0.78)
+  for (const segment of segments) {
+    if (segment.type === 'text') {
+      if (!segment.text) continue
+      page.drawText(segment.text, {
+        x,
+        y: baseline,
+        size: opts.size,
+        font,
+        color: rgb(opts.color[0], opts.color[1], opts.color[2]),
+      })
+      x += font.widthOfTextAtSize(segment.text, opts.size)
+    } else {
+      const { width, height } = emojiBox(segment.handle, opts.size)
+      page.drawImage(segment.handle.image, {
+        x,
+        y: opts.pageH - (opts.top + opts.size * 0.04 + height),
+        width,
+        height,
+      })
+      x += width
+    }
+  }
+}
+
 function drawLinePiece(
   page: PDFPage,
   font: PDFFont,
   line: PlacedLine,
   box: ContentBox,
   style: (typeof CARD_STYLES)[CardStyleName],
-  pageH: number
+  pageH: number,
+  _emoji: EmojiMap
 ): void {
   if (line.kind === 'divider') {
     const y = pageH - (line.top + line.height * 0.55)
@@ -651,12 +841,22 @@ function drawLinePiece(
       font,
       color: rgb(...style.accent),
     })
-    page.drawText(line.text, {
+    drawSegments(page, font, line.segments ?? [], {
       x: line.x + pw,
-      y: baseY,
+      top: line.top,
       size: line.size,
-      font,
-      color: rgb(...style.ink),
+      color: style.ink,
+      pageH,
+    })
+    return
+  }
+  if (line.segments && line.segments.length > 0) {
+    drawSegments(page, font, line.segments, {
+      x: line.x,
+      top: line.top,
+      size: line.size,
+      color: line.kind === 'sender' ? style.accent : style.ink,
+      pageH,
     })
     return
   }

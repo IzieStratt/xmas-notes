@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDict, PDFDocument, PDFName } from 'pdf-lib'
 import {
   CARD_OPTION_DEFAULTS,
   cleanCardBody,
@@ -36,10 +36,34 @@ describe('card pdf generator', () => {
     })
   })
 
-  test('cleans Slack markup into plain card text', () => {
+  test('cleans Slack markup into plain card text while keeping emoji shortcodes', () => {
     expect(cleanCardBody('hi <@U01234567|Alex>, see <#C01234567|#general> and *bold* :yay:')).toBe(
-      'hi @Alex, see #general and bold'
+      'hi @Alex, see #general and bold :yay:'
     )
+  })
+
+  test('embeds custom emoji images inside notes', async () => {
+    // 1x1 transparent PNG; enough to prove the emoji path embeds and draws.
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      'base64'
+    )
+    const emojiAssets = new Map([
+      ['hackshark', { name: 'hackshark', bytes: new Uint8Array(png), format: 'png' as const }],
+    ])
+    const bytes = await renderCardPdf({
+      toName: 'Jacob Navaratne',
+      notes: [
+        { sender: 'cocoa', body: 'merry christmas :hackshark: and a happy new year!', anonymous: false },
+      ],
+      options: { ...CARD_OPTION_DEFAULTS, style: 'classic', textSize: 'large' },
+      emojiAssets,
+    })
+    const doc = await PDFDocument.load(bytes)
+    expect(doc.getPageCount()).toBe(2)
+    const resources = doc.getPage(1).node.Resources()
+    const xobjects = resources?.lookup(PDFName.of('XObject'), PDFDict)
+    expect((xobjects?.keys().length ?? 0)).toBeGreaterThanOrEqual(1)
   })
 
   test('renders a two-page A4 PDF with front/back and notes', async () => {

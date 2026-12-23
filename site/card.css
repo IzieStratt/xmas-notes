@@ -400,6 +400,7 @@ body.card-page.card-modal-open { overflow: hidden; }
 .card-prev-note-to { font-size: 0.8em; color: var(--prev-accent, #b23a4a); line-height: 1.2; }
 .card-prev-note-body { font-size: 1em; line-height: 1.22; color: var(--prev-ink, #3e2223); overflow-wrap: anywhere; white-space: pre-wrap; }
 .card-prev-inline-sender { color: var(--prev-accent, #b23a4a); }
+.card-prev-emoji { display: inline-block; width: 1.05em; height: 1.05em; object-fit: contain; vertical-align: -0.16em; margin: 0 0.03em; }
 .card-prev-note.dividers { border-bottom: 1px solid color-mix(in oklab, var(--prev-accent, #b23a4a) 28%, transparent); padding-bottom: 0.6em; }
 .card-prev-empty { font-size: 0.9em; color: var(--prev-accent, #b23a4a); opacity: 0.8; }
 .card-prev-inside-credit { margin-top: 0.4em; text-align: right; font-size: 0.56em; line-height: 1; }
