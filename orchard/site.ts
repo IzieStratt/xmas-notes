@@ -697,31 +697,56 @@ async function handleOAuthCallback(env: Env, request: Request, url: URL): Promis
   const clientSecret = env.HCA_CLIENT_SECRET || ''
   if (!clientSecret) return fail('config')
 
+  const hcaFetch = async (label: string, url: string, init: RequestInit): Promise<Response> => {
+    let lastError: unknown = null
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15000) })
+        if (res.status >= 500 && attempt < 3) {
+          console.error(`hca ${label} ${res.status}, retrying`)
+          await new Promise((r) => setTimeout(r, 350 * attempt))
+          continue
+        }
+        return res
+      } catch (err) {
+        lastError = err
+        const cause = (err as { cause?: unknown })?.cause
+        console.error(`hca ${label} attempt ${attempt} failed`, String(err), String(cause ?? ''))
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 350 * attempt))
+      }
+    }
+    throw lastError ?? new Error('fetch failed')
+  }
+
   try {
-    const tokenBody = new URLSearchParams({
+    const tokenBody = JSON.stringify({
       client_id: clientId,
       client_secret: clientSecret,
       redirect_uri: `${url.origin}/oauth/callback`,
       code,
       grant_type: 'authorization_code',
     })
-    const tokenRes = await fetch(HCA_TOKEN_URL, {
+    const tokenRes = await hcaFetch('token', HCA_TOKEN_URL, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/x-www-form-urlencoded',
-        accept: 'application/json',
-      },
-      body: tokenBody.toString(),
-      signal: AbortSignal.timeout(8000),
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: tokenBody,
     })
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as { access_token?: string }
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string
+      error?: string
+      error_description?: string
+    }
     if (!tokenRes.ok || !tokenData.access_token) {
-      console.error('hca token exchange failed', String(tokenRes.status))
+      console.error(
+        'hca token exchange failed',
+        String(tokenRes.status),
+        String(tokenData.error ?? ''),
+        String(tokenData.error_description ?? '')
+      )
       return fail('token')
     }
-    const meRes = await fetch(HCA_ME_URL, {
+    const meRes = await hcaFetch('me', HCA_ME_URL, {
       headers: { authorization: `Bearer ${tokenData.access_token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(8000),
     })
     const meData = (await meRes.json().catch(() => ({}))) as {
       identity?: { slack_id?: unknown }
