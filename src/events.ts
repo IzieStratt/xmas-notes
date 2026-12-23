@@ -42,6 +42,13 @@ export async function handleEvent(env: Env, payload: any): Promise<void> {
     // Ignore edits, bot messages and anything that is not a plain DM.
     if (event.subtype || event.bot_id || !event.user || !event.channel) return
     if (!String(event.channel).startsWith('D')) return
+    // Safety net first: whatever someone DMs the bot — a fresh DM or a reply
+    // in an existing bot thread — lands in the review channel, so nothing a
+    // person says to the bot is invisible to the humans running the event.
+    // The nudge reply then follows as usual.
+    await relayDmToReviewChannel(env, event).catch((err) =>
+      console.error('dm relay failed', String(err))
+    )
     await handleIncomingDm(env, event.user, event.channel).catch((err) =>
       console.error('dm reply failed', String(err))
     )
@@ -131,4 +138,22 @@ async function handleIncomingDm(env: Env, userId: string, channel: string): Prom
   const raw = created ? M.intro : M.dmNudge
   const text = fmt(raw, { help_channel: env.HELP_CHANNEL_ID })
   await postMessage(env, { channel, text, blocks: introBlocks(text) })
+}
+
+// Copy any human DM to the review channel, thread replies included. The raw
+// text goes in as a quote: the review channel already renders sender-written
+// text as Slack markdown, and a quote keeps the relay visually apart from the
+// bot's own lines. Empty texts are skipped — files-only DMs carry nothing to
+// read, and greetings from Slack itself have no text.
+async function relayDmToReviewChannel(env: Env, event: any): Promise<void> {
+  const userId = String(event.user ?? '')
+  const text = String(event.text ?? '').trim()
+  const files = Array.isArray(event.files) ? event.files.length : 0
+  if (!text && files === 0) return
+  const inThread = Boolean(event.thread_ts)
+  const header = `📨 <@${userId}> ${inThread ? 'replied in a bot thread' : 'sent the bot a DM'}:`
+  const lines: string[] = [header]
+  if (text) for (const line of text.split('\n')) lines.push(`> ${line}`)
+  if (files > 0) lines.push(`> _(${files} attachment${files === 1 ? '' : 's'} — visible only to the bot in DMs)_`)
+  await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text: lines.join('\n') })
 }
