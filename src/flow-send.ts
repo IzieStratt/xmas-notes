@@ -434,9 +434,6 @@ export async function submitWrite(
     return {}
   }
 
-  // Added once, quietly, the first time they write a note.
-  ctx.waitUntil(inviteSenderToHelpChannel(env, userId).catch(() => {}))
-
   // Success: insert pending, then DM + review card off the request.
   let noteId: number
   try {
@@ -474,6 +471,10 @@ export async function submitWrite(
       }
     }
   }
+
+  // Added once, quietly, the first time they write a note. Recorded against
+  // this note so a member_joined_channel event can reply in its review thread.
+  ctx.waitUntil(inviteSenderToHelpChannel(env, userId, noteId).catch(() => {}))
 
   // Best effort: if it cannot be stored the note still gets reviewed, just
   // the usual way.
@@ -562,7 +563,11 @@ export async function submitAiOptIn(
 
 // A first-time sender probably has no idea the channel exists. Invite them
 // (Slack answers `already_in_channel` once they are in) and tell them, once.
-export async function inviteSenderToHelpChannel(env: Env, userId: string): Promise<void> {
+export async function inviteSenderToHelpChannel(
+  env: Env,
+  userId: string,
+  noteId?: number
+): Promise<void> {
   try {
     await inviteToChannel(env, env.HELP_CHANNEL_ID, userId)
   } catch (err) {
@@ -570,6 +575,18 @@ export async function inviteSenderToHelpChannel(env: Env, userId: string): Promi
     if (slackError === 'already_in_channel') return
     console.error('help channel invite failed', String(err))
     return
+  }
+  // Record the invite before the DM so a member_joined_channel event arriving
+  // right now can still find the note that caused it.
+  try {
+    await env.DB
+      .prepare(
+        'INSERT INTO channel_invites (user_id, channel_id, note_id, invited_at) VALUES (?1, ?2, ?3, ?4)'
+      )
+      .bind(userId, env.HELP_CHANNEL_ID, noteId ?? null, new Date().toISOString())
+      .run()
+  } catch (err) {
+    console.error('help channel invite record failed', String(err))
   }
   try {
     const dm = await openDm(env, userId)

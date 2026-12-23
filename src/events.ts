@@ -7,6 +7,7 @@ import { ensurePerson } from './people'
 import { homeBlocks } from './home'
 import { introBlocks } from './flow-send'
 import { postMessage, publishHome } from './slack'
+import { slackUser } from './users'
 
 // Slack retries an event it could not acknowledge within three seconds; doing
 // the work twice would mean two intro DMs. The event id is the guard.
@@ -44,6 +45,84 @@ export async function handleEvent(env: Env, payload: any): Promise<void> {
     await handleIncomingDm(env, event.user, event.channel).catch((err) =>
       console.error('dm reply failed', String(err))
     )
+    return
+  }
+
+  if (event.type === 'member_joined_channel') {
+    await handleMemberJoined(env, event).catch((err) =>
+      console.error('member joined notice failed', String(err))
+    )
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+// A very basic "someone joined" line in the review channel. If the bot itself
+// added them (the first-note help-channel invite), reply in that note's review
+// thread and also broadcast it to the channel instead.
+async function handleMemberJoined(env: Env, event: any): Promise<void> {
+  const userId = String(event.user ?? '').trim()
+  const channel = String(event.channel ?? '').trim()
+  if (!userId || !channel) return
+  if (channel !== env.HELP_CHANNEL_ID && channel !== env.REVIEW_CHANNEL_ID && channel !== env.DEMO_CHANNEL_ID) {
+    return
+  }
+  // Don't log bots (including our own app user) joining channels.
+  try {
+    const user = await slackUser(env, userId)
+    if (user && (user.is_bot || user.is_app_user || user.deleted)) return
+  } catch {
+    // Fall through: a users.info hiccup should not hide a human joining.
+  }
+
+  let threadTs: string | null = null
+  try {
+    const since = new Date(Date.now() - 30 * 60_000).toISOString()
+    const invite = await env.DB
+      .prepare(
+        `SELECT id, note_id FROM channel_invites
+         WHERE user_id = ?1 AND channel_id = ?2 AND joined_at IS NULL AND invited_at >= ?3
+         ORDER BY id DESC LIMIT 1`
+      )
+      .bind(userId, channel, since)
+      .first<{ id: number; note_id: number | null }>()
+    if (invite) {
+      await env.DB
+        .prepare('UPDATE channel_invites SET joined_at = ?2 WHERE id = ?1')
+        .bind(invite.id, new Date().toISOString())
+        .run()
+      if (invite.note_id) {
+        for (let attempt = 0; attempt < 4 && !threadTs; attempt++) {
+          const note = await env.DB
+            .prepare('SELECT review_ts, review_channel FROM notes WHERE id = ?1')
+            .bind(invite.note_id)
+            .first<{ review_ts: string | null; review_channel: string | null }>()
+          const ts = String(note?.review_ts ?? '').trim()
+          const channelId = note?.review_channel ?? ''
+          if (ts && !ts.startsWith('posting:') && (!channelId || channelId === env.REVIEW_CHANNEL_ID)) {
+            threadTs = ts
+            break
+          }
+          await sleep(500)
+        }
+      }
+    }
+  } catch (err) {
+    console.error('join invite lookup failed', String(err))
+  }
+
+  const text = `👋 <@${userId}> joined <#${channel}>`
+  if (threadTs) {
+    await postMessage(env, {
+      channel: env.REVIEW_CHANNEL_ID,
+      thread_ts: threadTs,
+      reply_broadcast: true,
+      text,
+    })
+  } else {
+    await postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text })
   }
 }
 

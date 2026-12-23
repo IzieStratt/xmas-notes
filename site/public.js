@@ -108,8 +108,12 @@
 
   // --- public tabs ---
   const viewHome = document.getElementById('view-home')
+  const viewCard = document.getElementById('view-card')
   const viewStat = document.getElementById('view-stat')
-  const TAB_IDS = ['home', 'notes', 'approved', 'delivered', 'people', 'leaderboard', 'daily', 'schedule', 'orchard']
+  const TAB_IDS = ['home', 'card', 'notes', 'approved', 'delivered', 'people', 'leaderboard', 'daily', 'schedule', 'orchard']
+  function isDataTab(id) {
+    return id !== 'home' && id !== 'card'
+  }
   let stats = null
   let loading = false
   let leaderboardView = 'reviewers'
@@ -224,9 +228,12 @@
       else a.removeAttribute('aria-current')
     })
     if (viewHome && viewStat) {
-      viewHome.classList.toggle('hidden', id !== 'home')
-      viewStat.classList.toggle('hidden', id === 'home')
-      if (id !== 'home') {
+      const isHome = id === 'home'
+      const isCard = id === 'card'
+      viewHome.classList.toggle('hidden', !isHome)
+      if (viewCard) viewCard.classList.toggle('hidden', !isCard)
+      viewStat.classList.toggle('hidden', isHome || isCard)
+      if (isDataTab(id)) {
         viewStat.innerHTML = renderStat(id)
         hydrateCachetProfiles()
       }
@@ -237,24 +244,24 @@
     if (!viewStat) return
     if (loading) return
     if (stats && !force) {
-      if (activeTab() !== 'home') {
+      if (isDataTab(activeTab())) {
         viewStat.innerHTML = renderStat(activeTab())
         hydrateCachetProfiles()
       }
       return
     }
     loading = true
-    if (activeTab() !== 'home' && !stats) viewStat.innerHTML = '<p class="loading">loading…</p>'
+    if (isDataTab(activeTab()) && !stats) viewStat.innerHTML = '<p class="loading">loading…</p>'
     try {
       const res = await fetch('/api/public/stats', { cache: 'no-store' })
       if (!res.ok) throw new Error('http ' + res.status)
       stats = await res.json()
-      if (activeTab() !== 'home') {
+      if (isDataTab(activeTab())) {
         viewStat.innerHTML = renderStat(activeTab())
         hydrateCachetProfiles()
       }
     } catch (err) {
-      if (activeTab() !== 'home') viewStat.innerHTML = '<p class="loading">could not load stats right now.</p>'
+      if (isDataTab(activeTab())) viewStat.innerHTML = '<p class="loading">could not load stats right now.</p>'
     } finally {
       loading = false
     }
@@ -266,7 +273,7 @@
       location.hash = id
     }
     paint()
-    if (id !== 'home') loadStats()
+    if (isDataTab(id)) loadStats()
     window.scrollTo(0, 0)
   }
   document.addEventListener('click', (e) => {

@@ -98,6 +98,8 @@ body.card-page.card-modal-open { overflow: hidden; }
   max-width: 41rem;
   height: auto;
   display: block;
+  border-radius: 1rem;
+  box-shadow: 0 22px 50px -30px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(0 0 0 / 0.05);
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -556,4 +558,45 @@ body.card-page.card-modal-open { overflow: hidden; }
   .card-export-buttons .button { width: 100%; min-height: 3rem; }
   .card-credit { text-align: center; }
   .card-toast { font-size: 0.88rem; padding: 0.68rem 0.85rem; }
+}
+
+/* --- main-site #card tab (the card landing page lives in the home tabs) --- */
+.card-tab { display: flex; flex-direction: column; }
+.card-tab .card-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  gap: 1.75rem;
+  align-items: center;
+  padding: 0;
+}
+.card-tab .card-art-wrap { order: 0; }
+.card-tab .card-art { max-width: 26rem; margin: 0; }
+.card-tab .emoji { width: 44px; height: 44px; }
+.card-tab .kicker { margin-top: 0.65rem; font-size: 0.78rem; }
+.card-tab h1 { font-size: clamp(2rem, 4vw, 2.85rem); max-width: 14ch; margin-top: 0.4rem; }
+.card-tab .card-lede { font-size: 1rem; line-height: 1.5; margin-top: 0.8rem; max-width: none; }
+.card-tab .card-lede + .card-lede { margin-top: 0.55rem; }
+.card-tab .card-cta { margin-top: 1.15rem; min-height: 2.75rem; font-size: 0.98rem; }
+.card-tab .card-small { font-size: 0.84rem; line-height: 1.5; margin-top: 0.7rem; }
+.card-tab .card-info-grid { margin-top: 1.75rem; }
+.card-tab .card-info { padding: 1rem 1.1rem; }
+.card-tab .card-info h2 { font-size: 1rem; }
+.card-tab .card-info p { font-size: 0.9rem; line-height: 1.5; }
+.card-tab .card-credit { margin-top: 1.5rem; padding-top: 0.85rem; font-size: 0.8rem; }
+
+@media (max-width: 980px) {
+  .card-tab .card-hero { gap: 1rem; }
+  .card-tab .card-info-grid { gap: 0.75rem; }
+}
+@media (max-width: 640px) {
+  .card-tab .card-hero { grid-template-columns: 1fr; gap: 0.65rem; }
+  .card-tab .card-art-wrap { order: -1; }
+  .card-tab .card-art { max-width: 21rem; }
+  .card-tab .emoji { width: 38px; height: 38px; }
+  .card-tab .kicker { margin-top: 0.4rem; }
+  .card-tab h1 { font-size: clamp(2rem, 9.8vw, 2.5rem); max-width: none; }
+  .card-tab .card-lede { font-size: 0.98rem; }
+  .card-tab .card-cta { width: 100%; }
+  .card-tab .card-info-grid { grid-template-columns: 1fr; }
+  .card-tab .card-info { padding: 0.95rem 1rem; }
 }

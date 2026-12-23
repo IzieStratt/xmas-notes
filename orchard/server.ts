@@ -17,6 +17,33 @@ const MAX_BODY_BYTES = 2_000_000
 
 class BodyTooLarge extends Error {}
 
+// Treat `/foo/` the same as `/foo` for every route, method and query string.
+// This keeps trailing slashes from breaking API/static/PDF links without
+// redirecting POST bodies (Slack signs the exact body but not the path).
+function normalizeRequestPath(raw: string): string {
+  if (!raw) return '/'
+  const qIdx = raw.indexOf('?')
+  const pathname = qIdx >= 0 ? raw.slice(0, qIdx) : raw
+  const query = qIdx >= 0 ? raw.slice(qIdx) : ''
+  if (pathname.length <= 1) return pathname + query
+  return (pathname.replace(/\/+$/, '') || '/') + query
+}
+
+function headerValue(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return value[0] ?? ''
+  return value ?? ''
+}
+
+function isLocalHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/:\d+$/, '')
+  if (!h || h === 'localhost' || h === '127.0.0.1' || h.endsWith('.localhost') || h === '::1' || h === '[::1]' || h === '0.0.0.0') return true
+  if (h.startsWith('127.')) return true
+  // Container/pod short names have no dot (orchard service probes etc.).
+  if (!h.includes('.')) return true
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true
+  return false
+}
+
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
@@ -67,9 +94,38 @@ async function main(): Promise<void> {
 
   const server = http.createServer(async (req, res) => {
     try {
-      const host = (req.headers['x-forwarded-host'] as string | undefined) ?? req.headers.host ?? 'localhost'
-      const proto = (req.headers['x-forwarded-proto'] as string | undefined) ?? 'http'
-      const url = `${proto}://${host}${req.url ?? '/'}`
+      const host =
+        headerValue(req.headers['x-forwarded-host'] as string | string[] | undefined) ||
+        headerValue(req.headers.host) ||
+        'localhost'
+      let clientProto = (
+        headerValue(req.headers['x-forwarded-proto'] as string | string[] | undefined).split(',')[0] ?? ''
+      )
+        .trim()
+        .toLowerCase()
+      if (!clientProto && (req.socket as { encrypted?: boolean }).encrypted) clientProto = 'https'
+      if (!clientProto) {
+        const cfVisitor = headerValue(req.headers['cf-visitor'] as string | string[] | undefined)
+        if (cfVisitor) {
+          try {
+            const parsed = JSON.parse(cfVisitor) as { scheme?: unknown }
+            if (parsed && typeof parsed.scheme === 'string') clientProto = parsed.scheme.toLowerCase()
+          } catch {}
+        }
+      }
+      const requestPath = normalizeRequestPath(req.url ?? '/')
+      // Enforce https on public hosts (loopback/internal requests stay http).
+      if (clientProto === 'http' && !isLocalHost(host)) {
+        res.writeHead(308, {
+          location: `https://${host}${requestPath}`,
+          'cache-control': 'no-store',
+          'strict-transport-security': 'max-age=31536000; includeSubDomains',
+        })
+        res.end()
+        return
+      }
+      const proto = clientProto || (isLocalHost(host) ? 'http' : 'https')
+      const url = `${proto}://${host}${requestPath}`
       const headers = new Headers()
       for (const [key, value] of Object.entries(req.headers)) {
         if (value === undefined) continue
@@ -89,6 +145,9 @@ async function main(): Promise<void> {
       response.headers.forEach((value, key) => {
         outHeaders[key] = value
       })
+      if (!isLocalHost(host) && !outHeaders['strict-transport-security']) {
+        outHeaders['strict-transport-security'] = 'max-age=31536000; includeSubDomains'
+      }
       res.writeHead(response.status, outHeaders)
       if (!response.body) {
         res.end()

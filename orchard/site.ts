@@ -59,6 +59,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'same-origin',
   'x-frame-options': 'DENY',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
   'content-security-policy':
     "default-src 'self'; img-src 'self' data: https://cachet.hackclub.com https://*.slack-edge.com; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https://cachet.hackclub.com; font-src 'self'; frame-ancestors 'none'",
 }
@@ -127,6 +128,206 @@ function isHttps(request: Request, url: URL): boolean {
   if (url.protocol === 'https:') return true
   const host = url.hostname
   return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1'
+}
+
+// --- review-channel activity notices -------------------------------------
+// Every login (admin or card maker), generated card and generated-card hit is
+// logged to the private review channel with basic request context. Notices
+// are best-effort and never block the web response.
+const LOCATION_TTL_MS = 12 * 60 * 60 * 1000
+const locationCache = new Map<string, { at: number; location: string }>()
+
+function firstHeaderValue(request: Request, name: string): string {
+  const raw = request.headers.get(name) ?? ''
+  return (raw.split(',')[0] ?? '').trim()
+}
+
+function clientIp(request: Request): string {
+  return (
+    request.headers.get('cf-connecting-ip')?.trim() ||
+    firstHeaderValue(request, 'x-forwarded-for') ||
+    request.headers.get('x-real-ip')?.trim() ||
+    'unknown'
+  )
+}
+
+function isPrivateIp(ip: string): boolean {
+  if (!ip || ip === 'unknown') return true
+  if (ip === '::1' || ip === '127.0.0.1' || ip.startsWith('127.')) return true
+  if (ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) return true
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true
+  const m = ip.match(/^172\.(\d+)\./)
+  if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return true
+  return false
+}
+
+function headerLocation(request: Request): string {
+  const city =
+    request.headers.get('cf-ipcity')?.trim() || request.headers.get('x-vercel-ip-city')?.trim() || ''
+  const region =
+    request.headers.get('cf-region')?.trim() || request.headers.get('x-vercel-ip-region')?.trim() || ''
+  const country =
+    request.headers.get('cf-ipcountry')?.trim() ||
+    request.headers.get('x-vercel-ip-country')?.trim() ||
+    ''
+  return [city, region, country].filter(Boolean).join(', ')
+}
+
+function describeUserAgent(ua: string): string {
+  if (!ua) return 'unknown'
+  const browser = /Edg\//.test(ua)
+    ? 'Edge'
+    : /OPR\//.test(ua)
+      ? 'Opera'
+      : /Chrome\//.test(ua)
+        ? 'Chrome'
+        : /Firefox\//.test(ua)
+          ? 'Firefox'
+          : /Safari\//.test(ua)
+            ? 'Safari'
+            : /curl\//i.test(ua)
+              ? 'curl'
+              : 'other'
+  const os = /iPhone|iPad|iPod/.test(ua)
+    ? 'iOS'
+    : /Android/.test(ua)
+      ? 'Android'
+      : /Mac OS X/.test(ua)
+        ? 'macOS'
+        : /Windows/.test(ua)
+          ? 'Windows'
+          : /CrOS/.test(ua)
+            ? 'ChromeOS'
+            : /Linux/.test(ua)
+              ? 'Linux'
+              : ''
+  return os ? `${browser} on ${os}` : browser
+}
+
+async function resolveLocation(request: Request): Promise<string> {
+  const fromHeaders = headerLocation(request)
+  if (fromHeaders) return fromHeaders
+  const ip = clientIp(request)
+  if (isPrivateIp(ip)) return 'local'
+  const cached = locationCache.get(ip)
+  if (cached && Date.now() - cached.at < LOCATION_TTL_MS) return cached.location
+  let location = 'unknown'
+  try {
+    const res = await fetch(
+      `https://ipwho.is/${encodeURIComponent(ip)}?fields=success,country,region,city`,
+      { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2500) }
+    )
+    if (res.ok) {
+      const data = (await res.json()) as {
+        success?: boolean
+        city?: string
+        region?: string
+        country?: string
+      }
+      if (data && data.success !== false) {
+        location = [data.city, data.region, data.country].filter(Boolean).join(', ') || 'unknown'
+      }
+    }
+  } catch {
+    // Location is a nice-to-have; the notice still goes out without it.
+  }
+  locationCache.set(ip, { at: Date.now(), location })
+  if (locationCache.size > 2000) {
+    const oldest = locationCache.keys().next().value
+    if (oldest) locationCache.delete(oldest)
+  }
+  return location
+}
+
+async function clientDetails(request: Request): Promise<string> {
+  const ip = clientIp(request)
+  const location = await resolveLocation(request)
+  const ua = request.headers.get('user-agent')?.trim() ?? ''
+  const parts = [`location: ${location}`, `ip: ${ip}`, `browser: ${describeUserAgent(ua)}`]
+  const referrer = request.headers.get('referer')?.trim()
+  if (referrer) parts.push(`referrer: ${referrer}`)
+  return parts.join(' · ')
+}
+
+function reviewNotice(
+  env: Env,
+  text: string,
+  opts: { thread_ts?: string; reply_broadcast?: boolean } = {}
+): Promise<string | null> {
+  if (!env.SLACK_BOT_TOKEN || !env.REVIEW_CHANNEL_ID) return Promise.resolve(null)
+  return postMessage(env, { channel: env.REVIEW_CHANNEL_ID, text, ...opts }).catch((err) => {
+    console.error('review notice failed', String(err))
+    return null
+  })
+}
+
+function fireAndForget(task: () => Promise<void>): void {
+  void task().catch((err) => console.error('review notice task failed', String(err)))
+}
+
+function notifyAdminLogin(env: Env, userId: string, request: Request): void {
+  if (!env.SLACK_BOT_TOKEN) return
+  fireAndForget(async () => {
+    const details = await clientDetails(request)
+    await reviewNotice(env, `🔐 <@${userId}> logged into the admin dashboard\n${details}`)
+  })
+}
+
+function notifyCardLogin(env: Env, userId: string, request: Request): void {
+  if (!env.SLACK_BOT_TOKEN) return
+  fireAndForget(async () => {
+    const details = await clientDetails(request)
+    await reviewNotice(env, `🎄 <@${userId}> logged into the card site\n${details}`)
+  })
+}
+
+function notifyCardGeneration(
+  env: Env,
+  userId: string,
+  generation: string,
+  cardUrl: string,
+  options: CardOptions,
+  notes: CardNote[],
+  request: Request
+): void {
+  if (!env.SLACK_BOT_TOKEN) return
+  fireAndForget(async () => {
+    const details = await clientDetails(request)
+    const anonCount = notes.filter((n) => n.anonymous).length
+    const settings = [
+      options.paper.toUpperCase(),
+      `style ${options.style}`,
+      `notes ${options.noteStyle}`,
+      `text ${options.textSize}`,
+      `senders ${options.showSenders ? 'shown' : 'hidden'}`,
+      `fold marks ${options.foldMarks ? 'on' : 'off'}`,
+      `${options.resolution} DPI`,
+    ].join(' · ')
+    const noteInfo = `${notes.length} note${notes.length === 1 ? '' : 's'}${anonCount ? ` (${anonCount} anonymous)` : ''}`
+    const ts = await reviewNotice(env, `🎨 <@${userId}> generated card #${generation}: ${cardUrl}`)
+    if (ts) {
+      await reviewNotice(env, `card #${generation} details: ${settings} · ${noteInfo}\n${details}\n${cardUrl}`, {
+        thread_ts: ts,
+      })
+    }
+  })
+}
+
+function notifyCardHit(
+  env: Env,
+  ownerId: string,
+  generation: string,
+  cardUrl: string,
+  request: Request
+): void {
+  if (!env.SLACK_BOT_TOKEN) return
+  fireAndForget(async () => {
+    const details = await clientDetails(request)
+    await reviewNotice(
+      env,
+      `👀 card #${generation} by <@${ownerId}> was hit: ${cardUrl}\n${details}`
+    )
+  })
 }
 
 function cookieHeader(name: string, token: string, maxAgeSeconds: number, secure: boolean): string {
@@ -262,6 +463,7 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
       .prepare('INSERT INTO site_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)')
       .bind(sha256(token), userId, nowIso(), expiresAt)
       .run()
+    notifyAdminLogin(env, userId, request)
     return json(
       { ok: true },
       200,
@@ -392,6 +594,7 @@ async function verifyCardLogin(
       .prepare('INSERT INTO card_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)')
       .bind(sha256(token), userId, nowIso(), expiresAt)
       .run()
+    notifyCardLogin(env, userId, request)
     return json(
       { ok: true, userId },
       200,
@@ -532,7 +735,9 @@ async function cardNotesResponse(env: Env, session: CardSessionInfo): Promise<Re
 async function createCardGeneration(
   env: Env,
   session: CardSessionInfo,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  request: Request,
+  url: URL
 ): Promise<Response> {
   const rawIds = Array.isArray(body.noteIds)
     ? body.noteIds.map((v) => Number(v)).filter((n) => Number.isFinite(n))
@@ -595,16 +800,18 @@ async function createCardGeneration(
     console.error('card generation insert failed', String(err))
     return json({ ok: false, error: 'Could not save your card right now. Try again.' }, 500)
   }
+  const relativeUrl = `/card/${encodeURIComponent(session.userId)}/${generation}`
+  notifyCardGeneration(env, session.userId, generation, `${url.origin}${relativeUrl}`, options, snapshot, request)
   return json({
     ok: true,
     generation,
-    url: `/card/${encodeURIComponent(session.userId)}/${generation}`,
+    url: relativeUrl,
     card: {
       generation,
       paper: options.paper,
       style: options.style,
       createdAt,
-      url: `/card/${encodeURIComponent(session.userId)}/${generation}`,
+      url: relativeUrl,
     },
   })
 }
@@ -1236,6 +1443,7 @@ function serveStatic(pathname: string): Response | null {
 function renderHomePage(loggedIn: boolean): string {
   const tabs: [string, string][] = [
     ['home', 'Home'],
+    ['card', 'Card'],
     ['notes', 'Notes'],
     ['approved', 'Approved'],
     ['delivered', 'Delivered'],
@@ -1270,6 +1478,7 @@ function renderHomePage(loggedIn: boolean): string {
 <meta name="description" content="send christmas notes in the Hack Club Slack!">
 <link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
 <link rel="stylesheet" href="${assetUrl('simple.css')}">
+<link rel="stylesheet" href="${assetUrl('card.css')}">
 </head>
 <body>
 <div class="shell">
@@ -1302,6 +1511,7 @@ function renderHomePage(loggedIn: boolean): string {
       <p class="link-line">see the notes people are sending in <a href="https://hackclub.slack.com/archives/C0CQAA62MSB" class="inline">#xmas-notes →</a></p>
       <div class="foot foot-mobile">${footer}</div>
     </section>
+    <section id="view-card" class="view hidden">${cardTabContent()}</section>
     <section id="view-stat" class="view hidden"></section>
   </main>
   <aside class="side">
@@ -1432,20 +1642,8 @@ function cardCreditFooter(): string {
   return `<footer class="card-credit">Card design by <a href="https://www.trulle123.se/en/home/" target="_blank" rel="noopener">Trulle123</a> · licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a></footer>`
 }
 
-function renderCardPage(): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>make a christmas card · christmas notes</title>
-<link rel="icon" type="image/png" href="/site/emoji/xmas-notes.png">
-<link rel="stylesheet" href="${assetUrl('simple.css')}">
-<link rel="stylesheet" href="${assetUrl('card.css')}">
-</head>
-<body class="card-page card-landing-page">
-<main class="card-page-main">
+function cardTabContent(): string {
+  return `<div class="card-page card-tab">
   <section class="card-hero">
     <div class="card-hero-copy">
       <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
@@ -1475,9 +1673,7 @@ function renderCardPage(): string {
     </div>
   </section>
   ${cardCreditFooter()}
-</main>
-</body>
-</html>`
+</div>`
 }
 
 function renderCardFindSlackPage(): string {
@@ -1494,7 +1690,7 @@ function renderCardFindSlackPage(): string {
 </head>
 <body class="card-page card-find-page">
 <main class="card-page-main card-narrow">
-  <a class="card-back-link" href="/card">← about the card</a>
+  <a class="card-back-link" href="/#card">← about the card</a>
   <section class="card-panel card-auth-panel">
     <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
     <p class="kicker">your card maker</p>
@@ -1708,7 +1904,8 @@ export async function handleSiteRequest(
 ): Promise<Response | null> {
   const env = runtime.env
   const url = new URL(request.url)
-  const pathname = url.pathname
+  const rawPathname = url.pathname
+  const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') || '/' : rawPathname
   const method = request.method
   requestCount++
 
@@ -1776,10 +1973,10 @@ export async function handleSiteRequest(
     if (!session) return json({ ok: false, error: 'Not signed in.' }, 401)
     const body = await readJsonBody(request)
     if (!body) return json({ ok: false, error: 'Bad request' }, 400)
-    return createCardGeneration(env, session, body)
+    return createCardGeneration(env, session, body, request, url)
   }
   if (method === 'GET' && pathname === '/card') {
-    return html(renderCardPage())
+    return redirect('/#card')
   }
   if (method === 'GET' && pathname === '/card/find-slack') {
     return html(renderCardFindSlackPage())
@@ -1796,6 +1993,13 @@ export async function handleSiteRequest(
         .bind(wantedId, generation)
         .first<{ to_name: string; options_json: string; notes_json: string }>()
       if (!row) return html('<main class="card-page-main card-narrow"><h1>card not found</h1></main>', 404)
+      notifyCardHit(
+        env,
+        wantedId,
+        generation,
+        `${url.origin}/card/${encodeURIComponent(wantedId)}/${generation}`,
+        request
+      )
       let notes: CardNote[] = []
       let options: CardOptions
       try {

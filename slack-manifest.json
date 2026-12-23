@@ -45,7 +45,8 @@
       "request_url": "https://xmas.dino.icu/slack/events",
       "bot_events": [
         "app_home_opened",
-        "message.im"
+        "message.im",
+        "member_joined_channel"
       ]
     },
     "interactivity": {
