@@ -5,7 +5,7 @@ import { approvedCard, pendingCard, rejectedCard, reviewStatus } from './cards'
 import type { Env } from './config'
 import { logDebug } from './debug'
 import { demoLog, demoState, inDemo, virtualNow } from './demo'
-import { escapeBody, escapeNames, snippet } from './escape'
+import { escapeBody, snippet } from './escape'
 import { refreshDigest } from './digest'
 import {
   fileInput,

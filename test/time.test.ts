@@ -3,7 +3,6 @@ import {
   FIRST_MIDNIGHT_MS,
   LAST_MIDNIGHT_MS,
   localMidnightUTC,
-  withdrawDeadline,
 } from '../src/time'
 
 describe('localMidnightUTC', () => {

@@ -42,7 +42,6 @@ import {
   type Note,
 } from './notes'
 import { ensurePerson, getPerson } from './people'
-import { chunkText, renderBody } from './render'
 import { canReview } from './roles'
 import { openDm, openView, postEphemeral, postMessage, updateMessage } from './slack'
 import { userDisplayMrkdwn } from './users'

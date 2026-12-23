@@ -8,7 +8,7 @@ import { runApprove, runReject } from '../src/flow-review'
 import { postToReview } from '../src/flow-send'
 import { homeBlocks } from '../src/home'
 import { M } from '../src/messages'
-import { EDIT_MARKER, approveNote, countCaps, countPair, getNote } from '../src/notes'
+import { EDIT_MARKER, approveNote, countCaps, countPair } from '../src/notes'
 import { clearReviewerCache } from '../src/roles'
 import { clearSettingsCache } from '../src/settings'
 

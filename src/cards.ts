@@ -58,7 +58,7 @@ function requestLine(note: Note): Block {
   return section(emoji ? `${emoji} ${line}` : line)
 }
 
-function capLine(note: Note, info: CardInfo): Block {
+function capLine(_note: Note, info: CardInfo): Block {
   return context(fmt(M.reviewNoteLine, { n: info.n, cap: info.cap, recipient: info.recipientName }))
 }
 

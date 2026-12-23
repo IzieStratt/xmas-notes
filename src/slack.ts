@@ -17,7 +17,7 @@ export class SlackApiError extends Error {
   }
 }
 
-async function read(method: string, token: string, res: Response): Promise<any> {
+async function read(method: string, _token: string, res: Response): Promise<any> {
   if (!res.ok) {
     const retryAfter = Number(res.headers.get('retry-after') ?? '')
     throw new SlackApiError(

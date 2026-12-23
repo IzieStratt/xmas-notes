@@ -326,7 +326,7 @@ describe('review-channel activity notices', () => {
       const env: any = {
         SLACK_BOT_TOKEN: 'xoxb-test',
         REVIEW_CHANNEL_ID: 'C_REV',
-        DB: fakeDb((sql, binds) => {
+        DB: fakeDb((sql) => {
           if (sql.includes('FROM card_sessions')) {
             return { user_id: 'U0AEYDUCLKF', expires_at: '2099-01-01T00:00:00.000Z' }
           }

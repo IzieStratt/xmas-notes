@@ -111,7 +111,6 @@ const A4_W = 841.8898
 const A4_H = 595.2756
 const ASSET_DIR = path.join(process.cwd(), 'site', 'card')
 let cachedFontBytes: Buffer | null = null
-let cachedTeardown = ''
 
 function fontBytes(): Buffer {
   if (!cachedFontBytes) cachedFontBytes = fs.readFileSync(path.join(ASSET_DIR, 'fonts', 'zarathustra-v01.otf'))
