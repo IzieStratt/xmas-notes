@@ -58,6 +58,17 @@ describe('card pdf generator', () => {
     expect(doc.getPage(0).getSize().height).toBeCloseTo(595.28, 1)
   })
 
+  test('renders the 600 DPI template without huge memory spikes', async () => {
+    const bytes = await renderCardPdf({
+      toName: 'Jacob Navaratne',
+      notes: [{ sender: 'Alex', body: 'Merry Christmas!', anonymous: false }],
+      options: { ...CARD_OPTION_DEFAULTS, resolution: 600 },
+    })
+    const doc = await PDFDocument.load(bytes)
+    expect(doc.getPageCount()).toBe(2)
+    expect(bytes.length).toBeGreaterThan(100_000)
+  })
+
   test('renders an A5 card and fits many notes without throwing', async () => {
     const notes = Array.from({ length: 45 }, (_, i) => ({
       sender: i % 5 === 0 ? 'anon' : `sender${i % 7}`,

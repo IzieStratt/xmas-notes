@@ -190,7 +190,7 @@ body.card-page {
   position: relative;
   width: 100%;
   aspect-ratio: 841.89 / 595.28;
-  background: url('/site/card/template-page1-300.png') center / 100% 100% no-repeat;
+  background: url('/site/card/template-page1-300.jpg') center / 100% 100% no-repeat;
   border-radius: 0.35rem;
   overflow: hidden;
   box-shadow: 0 14px 34px -24px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(0 0 0 / 0.08);

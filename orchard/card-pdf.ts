@@ -482,7 +482,21 @@ function fitNotes(
   return null
 }
 
-export async function renderCardPdf(input: {
+let renderQueue: Promise<unknown> = Promise.resolve()
+
+// Render one PDF at a time: decoding/encoding image + font data in parallel
+// multiplies peak memory and this pod has 384 MB.
+export function renderCardPdf(input: {
+  toName: string
+  notes: CardNote[]
+  options: CardOptions
+}): Promise<Uint8Array> {
+  const job = renderQueue.then(() => renderCardPdfNow(input))
+  renderQueue = job.catch(() => undefined)
+  return job
+}
+
+async function renderCardPdfNow(input: {
   toName: string
   notes: CardNote[]
   options: CardOptions
@@ -503,8 +517,11 @@ export async function renderCardPdf(input: {
 
   // --- page 1: back (left half) + front (right half) ---
   const page1 = pdf.addPage([W, H])
-  const template = await pdf.embedPng(
-    fs.readFileSync(path.join(ASSET_DIR, `template-page1-${options.resolution}.png`))
+  // JPEG, not PNG: pdf-lib embeds JPEG bytes directly (DCTDecode) without
+  // decoding the bitmap. Embedding the 600 DPI PNG decoded ~500 MB and got the
+  // 384 MB pod OOM-killed.
+  const template = await pdf.embedJpg(
+    fs.readFileSync(path.join(ASSET_DIR, `template-page1-${options.resolution}.jpg`))
   )
   page1.drawImage(template, { x: 0, y: 0, width: W, height: H })
   drawBackAddress(page1, font, input.toName, senderNamesForBack(input.notes), s, H)
