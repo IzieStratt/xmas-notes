@@ -16,7 +16,8 @@ import { nowIso } from '../src/config'
 import { allSettings, clearSettingsCache, setSettings } from '../src/settings'
 import { ensurePerson, getPerson, setIsAdmin } from '../src/people'
 import { clearReviewerCache, isAdmin, isOwner } from '../src/roles'
-import { openDm, postMessage } from '../src/slack'
+import { openDm, postMessage, SlackApiError } from '../src/slack'
+import { parsePing, sendAdminPing } from '../src/ping'
 import { runApprove, runReject, runRetract } from '../src/flow-review'
 import { runBan, runUnban, senderTallies } from '../src/admin'
 import { runOptOut, runOptIn } from '../src/flow-optout'
@@ -32,6 +33,17 @@ import {
 import { runCron } from '../src/cron'
 import { setDemoMode } from '../src/demo'
 import { writeAudit, recentAudit } from '../src/audit'
+import {
+  agentResponse,
+  countRateEvent,
+  rateCount,
+  CODES_PER_IP_PER_DAY,
+  CODES_PER_USER_PER_DAY,
+  FAILED_CODES_PER_IP_PER_DAY,
+  CARD_MISSES_PER_IP_PER_HOUR,
+  DAY_MS,
+  HOUR_MS,
+} from './rate'
 import { republishHome, republishListChangeHomes } from '../src/home'
 import { reviewerTallies } from '../src/notes'
 import { slackUser } from '../src/users'
@@ -183,6 +195,17 @@ function clientIp(request: Request): string {
     request.headers.get('x-real-ip')?.trim() ||
     'unknown'
   )
+}
+
+// The Origin check behind the CSRF guard above.
+function originOk(request: Request, url: URL): boolean {
+  const origin = request.headers.get('origin')
+  if (!origin) return true
+  try {
+    return new URL(origin).host === url.host
+  } catch {
+    return false
+  }
 }
 
 function isPrivateIp(ip: string): boolean {
@@ -436,10 +459,24 @@ async function resolveAdminId(env: Env, raw: string): Promise<string | null> {
   return userId
 }
 
-async function startLogin(env: Env, raw: string): Promise<Response> {
+async function startLogin(env: Env, request: Request, raw: string): Promise<Response> {
   const userId = await resolveAdminId(env, raw)
   if (!userId) return json({ ok: true })
   try {
+    // Daily caps: a per-user cap keeps a prankster from flooding a victim's
+    // DMs with codes (it answers the same silent ok, so it leaks nothing),
+    // and a per-IP cap turns a code-sending machine into a friendly 429.
+    const sent = await countRateEvent(
+      env,
+      'login_code_user',
+      userId,
+      DAY_MS
+    )
+    if (sent > CODES_PER_USER_PER_DAY) return json({ ok: true })
+    const ip = clientIp(request)
+    if ((await rateCount(env, 'login_code_ip', ip, DAY_MS)) >= CODES_PER_IP_PER_DAY) {
+      return agentResponse('json', ip)
+    }
     const since = new Date(Date.now() - 10 * 60_000).toISOString()
     const recent = await env.DB
       .prepare('SELECT COUNT(*) AS n FROM site_login_codes WHERE user_id = ?1 AND created_at >= ?2')
@@ -458,6 +495,7 @@ async function startLogin(env: Env, raw: string): Promise<Response> {
       channel: dm,
       text: `Your christmas notes admin sign-in code is *${code}*. It expires in ${CODE_MINUTES} minutes. If this wasn't you, ignore this message.`,
     })
+    await countRateEvent(env, 'login_code_ip', ip, DAY_MS)
   } catch (err) {
     console.error('site login start failed', String(err))
   }
@@ -486,16 +524,26 @@ async function issueCardSession(env: Env, userId: string, secure: boolean): Prom
   return cookieHeader(CARD_COOKIE, token, CARD_SESSION_DAYS * 86400, secure)
 }
 
+// A failed code guess, counted per IP. Once one address has burned through
+// the day's guesses, it gets the playful wall instead of the plain error —
+// same status class, no extra information either way.
+async function codeFailure(env: Env, request: Request, message: string): Promise<Response> {
+  const ip = clientIp(request)
+  const n = await countRateEvent(env, 'failed_code_ip', ip, DAY_MS)
+  if (n >= FAILED_CODES_PER_IP_PER_DAY) return agentResponse('json', ip)
+  return json({ ok: false, error: message }, 400)
+}
+
 async function verifyLogin(env: Env, request: Request, url: URL, raw: string, code: string): Promise<Response> {
   const userId = await resolveAdminId(env, raw)
-  if (!userId) return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+  if (!userId) return codeFailure(env, request, 'That code is wrong or expired.')
   try {
     const row = await env.DB
       .prepare('SELECT id, code_hash, expires_at, attempts FROM site_login_codes WHERE user_id = ?1 ORDER BY id DESC LIMIT 1')
       .bind(userId)
       .first<{ id: number; code_hash: string; expires_at: string; attempts: number }>()
     if (!row || row.expires_at <= nowIso()) {
-      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+      return codeFailure(env, request, 'That code is wrong or expired.')
     }
     // Spend an attempt before looking at the guess, in one conditional
     // update: requests fired in parallel cannot all read "attempts = 0" and
@@ -505,11 +553,11 @@ async function verifyLogin(env: Env, request: Request, url: URL, raw: string, co
       .bind(row.id, MAX_CODE_ATTEMPTS)
       .run()
     if ((spent.meta?.changes ?? 0) === 0) {
-      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+      return codeFailure(env, request, 'That code is wrong or expired.')
     }
     const wanted = codeHash(env, userId, code.trim())
     if (!safeEqual(row.code_hash, wanted)) {
-      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+      return codeFailure(env, request, 'That code is wrong or expired.')
     }
     await env.DB.prepare('DELETE FROM site_login_codes WHERE user_id = ?1').bind(userId).run()
     const cookie = await issueAdminSession(env, userId, isHttps(request, url))
@@ -570,10 +618,18 @@ async function resolveCardUserId(env: Env, raw: string): Promise<string | null> 
   return userId
 }
 
-async function startCardLogin(env: Env, raw: string): Promise<Response> {
+async function startCardLogin(env: Env, request: Request, raw: string): Promise<Response> {
   const userId = await resolveCardUserId(env, raw)
   if (!userId) return json({ ok: true })
   try {
+    // The same daily caps as the admin login, so a card maker's DM cannot be
+    // flooded either.
+    const sent = await countRateEvent(env, 'card_code_user', userId, DAY_MS)
+    if (sent > CODES_PER_USER_PER_DAY) return json({ ok: true })
+    const ip = clientIp(request)
+    if ((await rateCount(env, 'login_code_ip', ip, DAY_MS)) >= CODES_PER_IP_PER_DAY) {
+      return agentResponse('json', ip)
+    }
     const since = new Date(Date.now() - 10 * 60_000).toISOString()
     const recent = await env.DB
       .prepare(
@@ -596,6 +652,7 @@ async function startCardLogin(env: Env, raw: string): Promise<Response> {
       channel: dm,
       text: `Your christmas notes card sign-in code is *${code}*. It expires in ${CODE_MINUTES} minutes. If this wasn't you, ignore this message.`,
     })
+    await countRateEvent(env, 'login_code_ip', ip, DAY_MS)
   } catch (err) {
     console.error('card login start failed', String(err))
   }
@@ -610,7 +667,7 @@ async function verifyCardLogin(
   code: string
 ): Promise<Response> {
   const userId = await resolveCardUserId(env, raw)
-  if (!userId) return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+  if (!userId) return codeFailure(env, request, 'That code is wrong or expired.')
   try {
     const row = await env.DB
       .prepare(
@@ -619,18 +676,18 @@ async function verifyCardLogin(
       .bind(userId)
       .first<{ id: number; code_hash: string; expires_at: string; attempts: number }>()
     if (!row || row.expires_at <= nowIso()) {
-      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+      return codeFailure(env, request, 'That code is wrong or expired.')
     }
     const spent = await env.DB
       .prepare('UPDATE card_login_codes SET attempts = attempts + 1 WHERE id = ?1 AND attempts < ?2')
       .bind(row.id, MAX_CODE_ATTEMPTS)
       .run()
     if ((spent.meta?.changes ?? 0) === 0) {
-      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+      return codeFailure(env, request, 'That code is wrong or expired.')
     }
     const wanted = codeHash(env, userId, code.trim())
     if (!safeEqual(row.code_hash, wanted)) {
-      return json({ ok: false, error: 'That code is wrong or expired.' }, 400)
+      return codeFailure(env, request, 'That code is wrong or expired.')
     }
     await env.DB.prepare('DELETE FROM card_login_codes WHERE user_id = ?1').bind(userId).run()
     const cookie = await issueCardSession(env, userId, isHttps(request, url))
@@ -875,10 +932,10 @@ interface CardGenerationSummary {
 async function loadCardGenerations(env: Env, userId: string): Promise<CardGenerationSummary[]> {
   const rows = await env.DB
     .prepare(
-      'SELECT generation, options_json, created_at FROM card_generations WHERE user_id = ?1 ORDER BY id DESC LIMIT 100'
+      'SELECT generation, options_json, token, created_at FROM card_generations WHERE user_id = ?1 ORDER BY id DESC LIMIT 100'
     )
     .bind(userId)
-    .all<{ generation: string; options_json: string; created_at: string }>()
+    .all<{ generation: string; options_json: string; token: string | null; created_at: string }>()
   return (rows.results ?? []).map((r) => {
     let opts: CardOptions | Record<string, unknown> = {}
     try {
@@ -893,7 +950,7 @@ async function loadCardGenerations(env: Env, userId: string): Promise<CardGenera
       paper,
       style,
       createdAt: r.created_at,
-      url: `/card/${encodeURIComponent(userId)}/${r.generation}`,
+      url: r.token ? `/card/${r.token}` : `/card/${encodeURIComponent(userId)}/${r.generation}`,
     }
   })
 }
@@ -931,10 +988,32 @@ async function createCardGeneration(
     return json({ ok: false, error: 'Pick at least one received note to put on your card.' }, 400)
   }
   const options = normalizeCardOptions((body.options ?? {}) as Record<string, unknown>)
+  // Parent-friendly edits: a card maker can rewrite how a note reads on their
+  // card only. The stored note is never touched — the edit travels inside
+  // this generation's snapshot alone.
+  const PARENT_EDIT_MAX = 2000
+  const rawTexts =
+    body.noteTexts && typeof body.noteTexts === 'object' && !Array.isArray(body.noteTexts)
+      ? (body.noteTexts as Record<string, unknown>)
+      : {}
+  const edits = new Map<number, string>()
+  for (const [key, value] of Object.entries(rawTexts)) {
+    const id = Number(key)
+    if (!Number.isFinite(id) || typeof value !== 'string') continue
+    const cleaned = cleanCardBody(value)
+    if (!cleaned) continue
+    if (cleaned.length > PARENT_EDIT_MAX) {
+      return json(
+        { ok: false, error: 'An edited note is over 2000 characters. Keep card edits shorter.' },
+        400
+      )
+    }
+    edits.set(id, cleaned)
+  }
   const user = await loadCardUser(env, session.userId)
   const snapshot: CardNote[] = selected.map((n) => ({
     sender: n.anonymous ? 'anon' : n.sender,
-    body: n.body,
+    body: edits.get(n.id) ?? n.body,
     anonymous: n.anonymous,
   }))
   let generation = ''
@@ -957,10 +1036,15 @@ async function createCardGeneration(
     return json({ ok: false, error: 'Could not pick a card number right now. Try again.' }, 500)
   }
   const createdAt = nowIso()
+  // The PDF's URL carries a 128-bit token instead of the 4-digit generation:
+  // ten thousand guesses per user used to read everyone's notes with no
+  // login. The token is the only secret in the URL — the Slack id is gone
+  // from it too.
+  const token = crypto.randomBytes(16).toString('hex')
   try {
     await env.DB
       .prepare(
-        'INSERT INTO card_generations (user_id, generation, to_name, options_json, notes_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+        'INSERT INTO card_generations (user_id, generation, to_name, options_json, notes_json, token, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)'
       )
       .bind(
         session.userId,
@@ -968,6 +1052,7 @@ async function createCardGeneration(
         user.toName,
         JSON.stringify(options),
         JSON.stringify(snapshot),
+        token,
         createdAt
       )
       .run()
@@ -975,7 +1060,7 @@ async function createCardGeneration(
     console.error('card generation insert failed', String(err))
     return json({ ok: false, error: 'Could not save your card right now. Try again.' }, 500)
   }
-  const relativeUrl = `/card/${encodeURIComponent(session.userId)}/${generation}`
+  const relativeUrl = `/card/${token}`
   notifyCardGeneration(env, session.userId, generation, `${url.origin}${relativeUrl}`, options, snapshot, request)
   return json({
     ok: true,
@@ -1418,6 +1503,7 @@ const BOOL_SETTINGS = [
   'allow_edit',
   'queue_nudge',
   'ai_review_enabled',
+  'ping_thread_emoji',
 ] as const
 const TIME_SETTINGS = ['submissions_open', 'submissions_close', 'review_close', 'heads_up_at'] as const
 // admin_close is optional: an empty value clears the admins-only extension.
@@ -1425,6 +1511,9 @@ const OPTIONAL_TIME_SETTINGS = ['admin_close'] as const
 const CAP_SETTINGS = ['cap_pair', 'cap_sender', 'cap_recipient'] as const
 const LIST_SETTINGS = ['sender_allowlist', 'bulk_access'] as const
 const NUMBER_SETTINGS = ['ai_auto_approve_max', 'ai_auto_reject_min'] as const
+// The channel ping's format choices; both validate against fixed lists.
+const PING_MENTION_SETTINGS = ['', 'channel', 'here'] as const
+const PING_STYLE_SETTINGS = ['inline', 'separate'] as const
 
 async function updateSettings(env: Env, actorId: string, body: Record<string, unknown>): Promise<Response> {
   const current = await allSettings(env.DB)
@@ -1476,6 +1565,20 @@ async function updateSettings(env: Env, actorId: string, body: Record<string, un
     const model = String(body.ai_model ?? '').trim()
     if (!model || model.length > 120) return json({ ok: false, error: 'AI model is invalid.' }, 400)
     updates.ai_model = model
+  }
+  if ('ping_mention' in body) {
+    const v = String(body.ping_mention ?? '')
+    if (!(PING_MENTION_SETTINGS as readonly string[]).includes(v)) {
+      return json({ ok: false, error: 'ping_mention is invalid.' }, 400)
+    }
+    updates.ping_mention = v
+  }
+  if ('ping_style' in body) {
+    const v = String(body.ping_style ?? '')
+    if (!(PING_STYLE_SETTINGS as readonly string[]).includes(v)) {
+      return json({ ok: false, error: 'ping_style is invalid.' }, 400)
+    }
+    updates.ping_style = v
   }
   const approve = Number(updates.ai_auto_approve_max ?? current.ai_auto_approve_max ?? 4)
   const reject = Number(updates.ai_auto_reject_min ?? current.ai_auto_reject_min ?? 9)
@@ -1639,6 +1742,24 @@ async function handleAdminApi(
     const body = await readJsonBody(request)
     if (!body) return json({ ok: false, error: 'Bad request' }, 400)
     return updateSettings(env, session.userId, body)
+  }
+  if (method === 'POST' && pathname === '/admin/api/ping') {
+    const body = (await readJsonBody(request)) ?? {}
+    const parsed = parsePing({
+      message: body.message,
+      mention: body.mention,
+      style: body.style,
+      threadEmoji: body.threadEmoji,
+    })
+    if ('error' in parsed) return json({ ok: false, error: parsed.error }, 400)
+    try {
+      const result = await sendAdminPing(env, session.userId, parsed.options)
+      return json({ ok: true, channel: result.channel, messages: result.messages.length })
+    } catch (err) {
+      console.error('admin ping failed', String(err))
+      const why = err instanceof SlackApiError ? err.slackError : 'Slack did not answer.'
+      return json({ ok: false, error: `The ping did not send (${why}).` }, 502)
+    }
   }
   let m = pathname.match(/^\/admin\/api\/notes\/(\d+)\/(approve|reject|retract|return_to_manual)$/)
   if (method === 'POST' && m) {
@@ -2136,7 +2257,7 @@ function renderCardMakerPage(slackId: string): string {
       <div class="card-controls">
         <section class="card-panel">
           <div class="card-panel-head"><h2>your received notes</h2><span class="card-pill" id="card-selected-count">0 selected</span></div>
-          <p class="card-panel-hint">untick any note you don't want on the card. anonymous notes never show who sent them.</p>
+          <p class="card-panel-hint">untick any note you don't want on the card. anonymous notes never show who sent them. hit edit on a note to rewrite how it reads on this card — the note itself stays exactly as it was sent.</p>
           <div class="card-note-tools">
             <button type="button" class="btn-mini" id="card-select-all">select all</button>
             <button type="button" class="btn-mini" id="card-select-none">select none</button>
@@ -2281,6 +2402,14 @@ export async function handleSiteRequest(
   const method = request.method
   requestCount++
 
+  // CSRF: cookies are SameSite=Lax, which still counts every sibling
+  // *.dino.icu site as same-site. A browser POST always carries an Origin
+  // header, so a POST whose origin is a different host never gets through.
+  // No Origin at all means no browser, and no cookies riding along either.
+  if (method === 'POST' && !originOk(request, url)) {
+    return new Response('cross-origin request refused', { status: 403 })
+  }
+
   if (method === 'GET' && pathname === '/favicon.ico') {
     return serveStatic('/site/emoji/xmas-notes.png')
   }
@@ -2289,7 +2418,7 @@ export async function handleSiteRequest(
   }
   if (method === 'POST' && pathname === '/api/auth/start') {
     const body = (await readJsonBody(request)) ?? {}
-    return startLogin(env, String(body.identity ?? ''))
+    return startLogin(env, request, String(body.identity ?? ''))
   }
   if (method === 'POST' && pathname === '/api/auth/verify') {
     const body = (await readJsonBody(request)) ?? {}
@@ -2313,7 +2442,7 @@ export async function handleSiteRequest(
   }
   if (method === 'POST' && pathname === '/api/card/auth/start') {
     const body = (await readJsonBody(request)) ?? {}
-    return startCardLogin(env, String(body.slackId ?? ''))
+    return startCardLogin(env, request, String(body.slackId ?? ''))
   }
   if (method === 'POST' && pathname === '/api/card/auth/verify') {
     const body = (await readJsonBody(request)) ?? {}
@@ -2359,23 +2488,31 @@ export async function handleSiteRequest(
   if (method === 'GET' && pathname === '/card/find-slack') {
     return html(renderCardFindSlackPage(oauthErrorText(url.searchParams.get('oauth_error'))))
   }
-  const cardFileMatch = pathname.match(/^\/card\/([A-Za-z0-9]+)\/(\d{4})$/)
-  if (method === 'GET' && cardFileMatch) {
-    const wantedId = cardFileMatch[1] as string
-    const generation = cardFileMatch[2] as string
+  // A card PDF is addressed by its 128-bit random token alone: not by the
+  // maker's Slack id, not by a guessable 4-digit generation number. Tokens
+  // that miss are counted per IP, so a prober cycling tokens hits the
+  // playful wall instead of a quiet 404 farm.
+  const cardTokenMatch = pathname.match(/^\/card\/([a-f0-9]{32})$/)
+  if (method === 'GET' && cardTokenMatch) {
+    const token = cardTokenMatch[1]
     try {
       const row = await env.DB
         .prepare(
-          'SELECT to_name, options_json, notes_json FROM card_generations WHERE user_id = ?1 AND generation = ?2'
+          'SELECT user_id, generation, to_name, options_json, notes_json FROM card_generations WHERE token = ?1'
         )
-        .bind(wantedId, generation)
-        .first<{ to_name: string; options_json: string; notes_json: string }>()
-      if (!row) return html('<main class="card-page-main card-narrow"><h1>card not found</h1></main>', 404)
+        .bind(token)
+        .first<{ user_id: string; generation: string; to_name: string; options_json: string; notes_json: string }>()
+      if (!row) {
+        const ip = clientIp(request)
+        const misses = await countRateEvent(env, 'card_miss_ip', ip, HOUR_MS)
+        if (misses >= CARD_MISSES_PER_IP_PER_HOUR) return agentResponse('page', ip)
+        return html('<main class="card-page-main card-narrow"><h1>card not found</h1></main>', 404)
+      }
       notifyCardHit(
         env,
-        wantedId,
-        generation,
-        `${url.origin}/card/${encodeURIComponent(wantedId)}/${generation}`,
+        row.user_id,
+        row.generation,
+        `${url.origin}/card/${token}`,
         request
       )
       let notes: CardNote[] = []
@@ -2396,7 +2533,7 @@ export async function handleSiteRequest(
         status: 200,
         headers: {
           'content-type': 'application/pdf',
-          'content-disposition': `inline; filename="xmas-card-${wantedId}-${generation}.pdf"`,
+          'content-disposition': `inline; filename="xmas-card-${row.generation}.pdf"`,
           'cache-control': 'public, max-age=3600',
           'x-robots-tag': 'noindex',
           ...SECURITY_HEADERS,

@@ -287,6 +287,8 @@ describe('review-channel activity notices', () => {
         DB: fakeDb((sql) => {
           if (sql.includes('FROM card_generations')) {
             return {
+              user_id: 'U0AEYDUCLKF',
+              generation: '1234',
               to_name: 'Sample Person',
               options_json: '{"paper":"a4","style":"classic"}',
               notes_json: '[{"sender":"cocoa","body":"merry christmas","anonymous":false}]',
@@ -295,7 +297,8 @@ describe('review-channel activity notices', () => {
           return null
         }),
       }
-      const request = new Request('https://xmas.dino.icu/card/U0AEYDUCLKF/1234', {
+      const cardToken = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+      const request = new Request(`https://xmas.dino.icu/card/${cardToken}`, {
         headers: {
           'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0 Safari/537.36',
           'x-forwarded-for': '1.1.1.1',
@@ -309,7 +312,7 @@ describe('review-channel activity notices', () => {
       expect(calls[0].channel).toBe('C_REV')
       expect(calls[0].text).toContain('card #1234')
       expect(calls[0].text).toContain('<@U0AEYDUCLKF>')
-      expect(calls[0].text).toContain('https://xmas.dino.icu/card/U0AEYDUCLKF/1234')
+      expect(calls[0].text).toContain(`https://xmas.dino.icu/card/${cardToken}`)
       expect(calls[0].text).toContain('San Jose, California, United States')
       expect(calls[0].text).toContain('1.1.1.1')
       expect(calls[0].text).toContain('Chrome on macOS')
@@ -369,7 +372,7 @@ describe('review-channel activity notices', () => {
       const response = await handleSiteRequest(request, { env } as any)
       const data = (await response!.json()) as any
       expect(data.ok).toBe(true)
-      expect(data.url).toMatch(/^\/card\/U0AEYDUCLKF\/\d{4}$/)
+      expect(data.url).toMatch(/^\/card\/[a-f0-9]{32}$/)
       expect(hash.length).toBe(64)
       await waitFor(() => calls.length >= 2)
       expect(calls.length).toBeGreaterThanOrEqual(2)
