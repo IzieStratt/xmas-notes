@@ -31,7 +31,7 @@ import {
   setDemoMode,
 } from './demo'
 import { escapeNames } from './escape'
-import { permalink, refreshDigest } from './digest'
+import { refreshDigest } from './digest'
 import { cardInfoFor } from './flow-send'
 import { deleteAllImages, deleteImagesForNotes, deleteImagesForSentRecipient } from './images'
 import { editCard } from './flow-review'
@@ -62,7 +62,6 @@ import {
   kickFromChannel,
   openDm,
   postMessage,
-  updateMessage,
   updateView,
 } from './slack'
 import { slackUser, userDisplayMrkdwn, userDisplayPlain } from './users'
@@ -93,6 +92,7 @@ interface SettingsField {
 const SETTINGS_FIELDS: SettingsField[] = [
   { block: 'block_set_open', action: 'open', key: 'submissions_open', label: 'setSubmissionsOpen', kind: 'time' },
   { block: 'block_set_submissions', action: 'submissions', key: 'submissions_close', label: 'setSubmissionsClose', kind: 'time' },
+  { block: 'block_set_admin_close', action: 'admin_close', key: 'admin_close', label: 'setAdminClose', kind: 'time', hint: 'setAdminCloseHint', optional: true },
   { block: 'block_set_review', action: 'review', key: 'review_close', label: 'setReviewClose', kind: 'time' },
   // Demo lives in its own modal now: one screen per job.
   { block: 'block_set_paused', action: 'paused', key: 'submissions_paused', label: 'setPaused', kind: 'toggle' },
@@ -211,7 +211,11 @@ function collectSettings(
         updates[f.key] = new Date(picked * 1000).toISOString()
       } else {
         const raw = String(state?.value ?? '').trim()
-        if (raw === '' && f.optional) continue
+        if (raw === '' && f.optional) {
+          // Clearing the field removes the override entirely.
+          updates[f.key] = ''
+          continue
+        }
         const t = Date.parse(raw)
         if (Number.isNaN(t)) errors[f.block] = fmt(M.errBadTime, { label })
         else updates[f.key] = new Date(t).toISOString()

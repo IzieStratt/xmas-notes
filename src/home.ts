@@ -102,8 +102,14 @@ export async function submissionsGate(
     return { open: false, reason: fmt(M.homeNotOpen, { when: fmtUtc(openAt) }) }
   }
 
+  // Admins may be given a later submissions window: submissions_close closes
+  // for everyone, admin_close (when set) is when admins stop. An empty or
+  // past admin_close leaves the normal close time in charge. A pause still
+  // stops admins too: it is the emergency switch for the whole event.
   const closeAt = Date.parse(s.submissions_close ?? '')
-  if (!Number.isNaN(closeAt) && now >= closeAt) {
+  const adminClose = person.is_admin === 1 ? Date.parse(s.admin_close ?? '') : NaN
+  const effectiveClose = Number.isNaN(adminClose) ? closeAt : adminClose
+  if (!Number.isNaN(effectiveClose) && now >= effectiveClose) {
     return { open: false, reason: M.statusClosed }
   }
 
@@ -193,7 +199,7 @@ async function bulkPage(env: Env, userId: string, person: Person): Promise<Block
 // The admin page: one glance grid (event, queue, people, demo), the actions
 // that matter most in reach, then the rest of the tools. Every read runs in
 // parallel, so the page costs one round trip, not six.
-async function adminPage(env: Env): Promise<Block[]> {
+async function adminPage(env: Env, person: Person): Promise<Block[]> {
   const [s, counts, demo, oldest, optedOut, banned] = await Promise.all([
     allSettings(env.DB),
     statusCounts(env.DB),
@@ -212,6 +218,16 @@ async function adminPage(env: Env): Promise<Block[]> {
     event = fmt(M.adminEventNotYet, { when: fmtUtc(openAt) })
   } else if (!Number.isNaN(closeAt) && now >= closeAt) event = M.adminEventClosed
   else event = fmt(M.adminEventOpen, { when: fmtUtc(Number.isNaN(closeAt) ? now : closeAt) })
+  // When everyone's window has shut but admins still have time, say so.
+  const adminCloseAt = Date.parse(s.admin_close ?? '')
+  if (
+    person.is_admin === 1 &&
+    !Number.isNaN(adminCloseAt) &&
+    now < adminCloseAt &&
+    (!Number.isNaN(closeAt) && now >= closeAt)
+  ) {
+    event = fmt(M.adminEventAdminOpen, { when: fmtUtc(adminCloseAt) })
+  }
 
   const demoLine =
     demo.on && demo.clock !== null
@@ -300,7 +316,7 @@ export async function homeBlocks(
   if (admin || bulk) blocks.push(tabBar(current, admin, bulk))
 
   if (current === 'admin') {
-    blocks.push(...(await adminPage(env)))
+    blocks.push(...(await adminPage(env, person)))
     return blocks
   }
   if (current === 'bulk') {
