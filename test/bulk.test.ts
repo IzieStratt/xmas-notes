@@ -72,6 +72,15 @@ function setup() {
     sqlite.exec(fs.readFileSync(path.join(dir, file), 'utf8'))
   }
   sqlite.prepare("INSERT INTO settings (key, value) VALUES ('bulk_access', ?)").run(`${SENDER} ${REVIEWER}`)
+  // The gate must be open regardless of the real date: the shipped default
+  // close time passes, which would close submissions under these tests.
+  for (const [key, value] of [
+    ['submissions_open', '2026-12-01T00:00:00Z'],
+    ['submissions_close', '2099-01-01T00:00:00Z'],
+    ['review_close', '2099-01-01T00:00:00Z'],
+  ] as const) {
+    sqlite.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, value)
+  }
   sqlite.prepare("INSERT INTO people (user_id, first_seen, opted_out) VALUES (?, '2026-12-01T00:00:00Z', 1)").run('UOPTED0001')
   const calls: { method: string; body: any }[] = []
   let ts = 100
