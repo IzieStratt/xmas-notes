@@ -416,10 +416,10 @@ async function cardNotesResponse(env: Env, session: CardSessionInfo): Promise<Re
   const [notes, me] = await Promise.all([
     env.DB
       .prepare(
-        `SELECT n.id, n.recipient_id, n.body, n.anonymous, n.status, n.created_at, n.bulk_group,
-                u.display AS recipient_display, u.real AS recipient_real, u.name AS recipient_name
-         FROM notes n LEFT JOIN user_names u ON u.user_id = n.recipient_id
-         WHERE n.sender_id = ?1 AND n.demo = 0
+        `SELECT n.id, n.sender_id, n.body, n.anonymous, n.status, n.created_at, n.bulk_group,
+                u.display AS sender_display, u.real AS sender_real, u.name AS sender_name
+         FROM notes n LEFT JOIN user_names u ON u.user_id = n.sender_id
+         WHERE n.recipient_id = ?1 AND n.demo = 0 AND n.status = 'sent'
          ORDER BY n.created_at DESC, n.id DESC`
       )
       .bind(session.userId)
@@ -435,17 +435,19 @@ async function cardNotesResponse(env: Env, session: CardSessionInfo): Promise<Re
     ok: true,
     user: { userId: session.userId, name: userName },
     notes: (notes.results ?? []).map((n) => {
-      const recipient =
-        String(n.recipient_display ?? '').trim() ||
-        String(n.recipient_real ?? '').trim() ||
-        String(n.recipient_name ?? '').trim() ||
-        String(n.recipient_id ?? '')
+      const anonymous = n.anonymous === 1
+      const sender = anonymous
+        ? 'anon'
+        : String(n.sender_display ?? '').trim() ||
+          String(n.sender_real ?? '').trim() ||
+          String(n.sender_name ?? '').trim() ||
+          String(n.sender_id ?? '')
       return {
         id: n.id,
-        recipientId: n.recipient_id,
-        recipient,
+        senderId: anonymous ? null : n.sender_id,
+        sender,
         body: n.body,
-        anonymous: n.anonymous === 1,
+        anonymous,
         status: n.status,
         createdAt: n.created_at,
         bulkGroup: n.bulk_group,
@@ -1296,8 +1298,8 @@ function renderCardPage(): string {
       <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
       <p class="kicker">your notes, on paper</p>
       <h1>turn your notes into a christmas card</h1>
-      <p class="card-lede">you wrote christmas notes for people this year. now you can lay them out in a printed card to keep, fold or send.</p>
-      <p class="card-lede">pick which notes to include, add your own title, choose A5 or A4, printing options and resolution, and export your card.</p>
+      <p class="card-lede">you received christmas notes from people this year. now you can lay them out in a printed card to keep, fold or send.</p>
+      <p class="card-lede">pick which received notes to include, add your own title, choose A5 or A4, printing options and resolution, and export your card.</p>
       <a class="button card-cta" href="/card/find-slack">open your card maker</a>
       <p class="card-small">you'll sign in with your Slack member ID and a 6-digit code sent by the xmas notes bot.</p>
     </div>
@@ -1308,7 +1310,7 @@ function renderCardPage(): string {
   <section class="card-info-grid">
     <div class="card-panel card-info">
       <h2>pick your notes</h2>
-      <p>we show every note you wrote. untick any you don't want on the card, and put the rest in the order you like.</p>
+      <p>we show every note you received. untick any you don't want on the card, and put the rest in the order you like.</p>
     </div>
     <div class="card-panel card-info">
       <h2>make it yours</h2>
@@ -1390,7 +1392,7 @@ function renderCardMakerPage(slackId: string): string {
       <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
       <p class="kicker">your card maker</p>
       <h1>make your christmas card</h1>
-      <p class="card-lede">pick your notes, adjust the card and choose your print settings.</p>
+      <p class="card-lede">pick the notes you received, adjust the card and choose your print settings.</p>
     </div>
     <div class="card-account">
       <span class="card-account-name" id="card-user-name">signed in</span>
@@ -1407,8 +1409,8 @@ function renderCardMakerPage(slackId: string): string {
     <div class="card-maker-grid">
       <div class="card-controls">
         <section class="card-panel">
-          <div class="card-panel-head"><h2>your notes</h2><span class="card-pill" id="card-selected-count">0 selected</span></div>
-          <p class="card-panel-hint">untick any note you don't want on the card.</p>
+          <div class="card-panel-head"><h2>your received notes</h2><span class="card-pill" id="card-selected-count">0 selected</span></div>
+          <p class="card-panel-hint">untick any note you don't want on the card. anonymous notes never show who sent them.</p>
           <div class="card-note-tools">
             <button type="button" class="btn-mini" id="card-select-all">select all</button>
             <button type="button" class="btn-mini" id="card-select-none">select none</button>
@@ -1423,7 +1425,7 @@ function renderCardMakerPage(slackId: string): string {
             <label class="field"><span>Subtitle (optional)</span><input class="input" id="opt-subtitle" placeholder="notes from my year" maxlength="120"></label>
             <label class="field"><span>Order</span><select class="input" id="opt-order"><option value="newest">newest first</option><option value="oldest">oldest first</option><option value="recipient">by recipient</option></select></label>
             <label class="field"><span>Text size</span><select class="input" id="opt-textsize"><option value="small">small</option><option value="medium" selected>medium</option><option value="large">large</option></select></label>
-            <label class="check-row card-check"><input type="checkbox" id="opt-recipients" checked><span>show who each note was for</span></label>
+            <label class="check-row card-check"><input type="checkbox" id="opt-senders" checked><span>show who each note was from</span></label>
           </div>
         </section>
 

@@ -116,16 +116,16 @@
     const box = el('card-notes-list')
     if (!box) return
     if (state.notes.length === 0) {
-      box.innerHTML = '<div class="card-notes-empty">you haven&#39;t written any notes yet. once you send some, they&#39;ll show up here.</div>'
+      box.innerHTML = '<div class="card-notes-empty">no received notes yet. once notes are delivered on Christmas Day, they&#39;ll show up here.</div>'
       return
     }
     box.innerHTML = state.notes
       .map((n) => {
         const live = LIVE.has(n.status)
         const checked = state.selected.has(n.id) ? ' checked' : ''
-        const to = n.recipient ? `<span class="card-note-to">to ${esc(n.recipient)}</span>` : ''
+        const from = n.sender ? `<span class="card-note-to">from ${esc(n.sender)}</span>` : ''
         const anon = n.anonymous ? ' <span class="card-note-status">anon</span>' : ''
-        return `<label class="card-note-row"><input type="checkbox" data-note-id="${esc(n.id)}"${checked}><span class="card-note-main"><span class="card-note-meta">${to}${anon}<span class="card-note-status ${live ? 'is-live' : 'is-off'}">${esc(statusLabel(n.status))}</span></span><span class="card-note-body">${esc(n.body || '')}</span></span></label>`
+        return `<label class="card-note-row"><input type="checkbox" data-note-id="${esc(n.id)}"${checked}><span class="card-note-main"><span class="card-note-meta">${from}${anon}<span class="card-note-status ${live ? 'is-live' : 'is-off'}">${esc(statusLabel(n.status))}</span></span><span class="card-note-body">${esc(n.body || '')}</span></span></label>`
       })
       .join('')
     box.querySelectorAll('input[data-note-id]').forEach((input) => {
@@ -149,7 +149,7 @@
     const notes = selectedNotes()
     const title = (el('opt-title')?.value || 'Merry Christmas!').trim() || 'Merry Christmas!'
     const subtitle = (el('opt-subtitle')?.value || '').trim()
-    const showRecipients = el('opt-recipients') ? el('opt-recipients').checked : true
+    const showSenders = el('opt-senders') ? el('opt-senders').checked : true
     const paper = el('opt-paper')?.value || 'a4'
     const orientation = el('opt-orientation')?.value || 'portrait'
     const layout = el('opt-layout')?.value || 'folded'
@@ -168,7 +168,7 @@
     const body = shown
       .map(
         (n) =>
-          `<div class="card-preview-note">${showRecipients ? `<div class="card-preview-note-to">to ${esc(n.recipient || 'someone')}</div>` : ''}<div class="card-preview-note-body">${esc(n.body || '')}</div></div>`
+          `<div class="card-preview-note">${showSenders ? `<div class="card-preview-note-to">from ${esc(n.sender || 'someone')}</div>` : ''}<div class="card-preview-note-body">${esc(n.body || '')}</div></div>`
       )
       .join('')
     const more = notes.length > shown.length ? `<div class="card-preview-more">+ ${num(notes.length - shown.length)} more notes</div>` : ''
@@ -200,13 +200,13 @@
         state.notes.filter((n) => LIVE.has(n.status)).map((n) => n.id)
       )
       if (el('card-user-name')) el('card-user-name').textContent = `signed in as ${state.user.name || state.user.userId}`
-      if (el('opt-subtitle') && !el('opt-subtitle').value) el('opt-subtitle').value = `notes from ${state.user.name || 'me'}`
+      if (el('opt-subtitle') && !el('opt-subtitle').value) el('opt-subtitle').value = 'notes I received'
       el('card-loading')?.classList.add('hidden')
       el('card-error-page')?.classList.add('hidden')
       maker.classList.remove('hidden')
       renderAll()
       if (state.notes.length === 0) {
-        el('card-notes-list').innerHTML = '<div class="card-notes-empty">you haven&#39;t written any notes yet. once you send some, they&#39;ll show up here.</div>'
+        el('card-notes-list').innerHTML = '<div class="card-notes-empty">no received notes yet. once notes are delivered on Christmas Day, they&#39;ll show up here.</div>'
       }
     } catch (err) {
       el('card-loading')?.classList.add('hidden')
@@ -224,10 +224,10 @@
     state.selected = new Set()
     renderAll()
   })
-  ;['opt-title', 'opt-subtitle', 'opt-recipients', 'opt-order', 'opt-textsize', 'opt-paper', 'opt-orientation', 'opt-layout', 'opt-margins', 'opt-marks', 'opt-resolution'].forEach((id) => {
+  ;['opt-title', 'opt-subtitle', 'opt-senders', 'opt-order', 'opt-textsize', 'opt-paper', 'opt-orientation', 'opt-layout', 'opt-margins', 'opt-marks', 'opt-resolution'].forEach((id) => {
     el(id)?.addEventListener('input', () => {
       if (id === 'opt-order') renderPreview()
-      else if (id === 'opt-title' || id === 'opt-subtitle' || id === 'opt-recipients' || id === 'opt-textsize' || id === 'opt-paper' || id === 'opt-orientation' || id === 'opt-layout' || id === 'opt-margins' || id === 'opt-marks') renderPreview()
+      else if (id === 'opt-title' || id === 'opt-subtitle' || id === 'opt-senders' || id === 'opt-textsize' || id === 'opt-paper' || id === 'opt-orientation' || id === 'opt-layout' || id === 'opt-margins' || id === 'opt-marks') renderPreview()
     })
     el(id)?.addEventListener('change', () => renderPreview())
   })
