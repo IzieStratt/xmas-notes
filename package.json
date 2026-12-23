@@ -26,6 +26,8 @@
     "wrangler": "^4"
   },
   "dependencies": {
+    "@pdf-lib/fontkit": "^1.1.1",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.23.1"
   }
 }

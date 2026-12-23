@@ -174,3 +174,97 @@ body.card-page {
   .card-account { align-items: flex-start; padding-top: 0; }
   body.card-page { background-attachment: scroll; }
 }
+
+/* --- generated card preview --- */
+@font-face {
+  font-family: 'Zarathustra';
+  src: url('/site/card/fonts/zarathustra-v01.otf') format('opentype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+.card-preview { display: flex; flex-direction: column; gap: 1.1rem; max-height: none; overflow: visible; padding: 0; }
+.card-prev-block { display: flex; flex-direction: column; gap: 0.35rem; }
+.card-prev-caption { font-size: 0.78rem; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
+.card-prev-page1 {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 841.89 / 595.28;
+  background: url('/site/card/template-page1-300.png') center / 100% 100% no-repeat;
+  border-radius: 0.35rem;
+  overflow: hidden;
+  box-shadow: 0 14px 34px -24px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(0 0 0 / 0.08);
+  container-type: inline-size;
+}
+.card-prev-back {
+  position: absolute;
+  left: 3.15%;
+  top: 27.4%;
+  width: 45%;
+  color: #3e2223;
+  font-family: 'Zarathustra', Georgia, 'Times New Roman', serif;
+  font-size: clamp(6px, 2.05cqw, 14px);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.card-prev-back .card-prev-label { font-size: 1em; }
+.card-prev-back .card-prev-names { font-size: 0.94em; margin-bottom: 1.05em; }
+.card-prev-back.small .card-prev-names { font-size: 0.76em; }
+.card-prev-back .card-prev-to { margin-top: 0; }
+.card-prev-back .card-prev-toname { font-size: 0.94em; }
+.card-prev-foldmark { position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px dashed rgb(255 255 255 / 55%); pointer-events: none; }
+.card-prev-foldmark.inside { border-left-color: rgb(0 0 0 / 22%); z-index: 2; }
+.card-prev-inside {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 297 / 210;
+  border: clamp(9px, 2.3vw, 18px) solid #ec3750;
+  border-radius: 0.35rem;
+  padding: 3.1% 4.4% 2.1%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 14px 34px -24px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(0 0 0 / 0.08);
+  font-family: 'Zarathustra', Georgia, 'Times New Roman', serif;
+}
+.card-prev-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4.5%; flex: 1; min-height: 0; overflow: hidden; }
+.card-prev-col { min-width: 0; display: flex; flex-direction: column; gap: 0.7em; overflow: hidden; }
+.card-prev-note { min-width: 0; }
+.card-prev-note-to { font-size: 0.8em; color: var(--prev-accent, #b23a4a); line-height: 1.2; }
+.card-prev-note-body { font-size: 1em; line-height: 1.22; color: var(--prev-ink, #3e2223); overflow-wrap: anywhere; white-space: pre-wrap; }
+.card-prev-inline-sender { color: var(--prev-accent, #b23a4a); }
+.card-prev-note.dividers { border-bottom: 1px solid color-mix(in oklab, var(--prev-accent, #b23a4a) 28%, transparent); padding-bottom: 0.6em; }
+.card-prev-note.compact { break-inside: avoid; }
+.card-prev-empty { font-size: 0.9em; color: var(--prev-accent, #b23a4a); opacity: 0.8; }
+.card-prev-inside-credit { margin-top: 0.4em; text-align: right; font-size: 0.56em; line-height: 1; }
+.card-result {
+  margin-top: 0.85rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid color-mix(in oklab, var(--accent) 40%, var(--line));
+  border-radius: 0.45rem;
+  background: color-mix(in oklab, var(--panel) 75%, transparent);
+  font-size: 0.94rem;
+  color: var(--text);
+}
+.card-result a { color: var(--accent); font-weight: 650; text-decoration: none; }
+.card-result a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.card-history { margin-top: 1rem; }
+.card-history-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.card-history-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem 0.75rem;
+  padding: 0.65rem 0.1rem;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+  color: var(--text);
+  font-size: 0.94rem;
+}
+.card-history-item:hover { color: var(--accent); }
+.card-history-gen { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); }
+.card-history-meta { color: var(--muted); font-size: 0.86rem; }
+.card-history-open { margin-left: auto; color: var(--muted); font-size: 0.86rem; }
+.card-history-item:hover .card-history-open { color: var(--accent); }
+.card-history.hidden { display: none; }
+.card-prev-back.tiny .card-prev-names { font-size: 0.62em; }

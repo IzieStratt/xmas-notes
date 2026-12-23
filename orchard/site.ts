@@ -35,6 +35,14 @@ import { writeAudit, recentAudit } from '../src/audit'
 import { republishHome, republishListChangeHomes } from '../src/home'
 import { reviewerTallies } from '../src/notes'
 import { slackUser } from '../src/users'
+import {
+  CARD_STYLES,
+  cleanCardBody,
+  normalizeCardOptions,
+  renderCardPdf,
+  type CardNote,
+  type CardOptions,
+} from './card-pdf'
 import type { OrchardRuntime } from './env'
 
 const SESSION_COOKIE = 'xmas_admin'
@@ -412,47 +420,192 @@ async function currentCardSession(env: Env, request: Request): Promise<CardSessi
   }
 }
 
+interface CardNoteRow {
+  id: number
+  senderId: string | null
+  sender: string
+  body: string
+  anonymous: boolean
+  status: string
+  createdAt: string
+  bulkGroup: number | null
+}
+
+async function loadCardUser(
+  env: Env,
+  userId: string
+): Promise<{ userId: string; name: string; toName: string }> {
+  const me = await env.DB
+    .prepare('SELECT display, real, name FROM user_names WHERE user_id = ?1')
+    .bind(userId)
+    .first<{ display?: string; real?: string; name?: string }>()
+    .catch(() => null)
+  const display = me?.display?.trim() || ''
+  const real = me?.real?.trim() || ''
+  const slackName = me?.name?.trim() || ''
+  const name = display || real || slackName || userId
+  const rawTo = real || display || slackName || userId
+  // Slack stores some names all-lowercase; the printed card looks better with
+  // the usual initial capitals when the name has no capitals of its own.
+  const toName =
+    rawTo === rawTo.toLowerCase()
+      ? rawTo.replace(/(^|[\s'-])\p{L}/gu, (m) => m.toUpperCase())
+      : rawTo
+  return { userId, name, toName }
+}
+
+async function loadReceivedNotes(env: Env, userId: string): Promise<CardNoteRow[]> {
+  const rows = await env.DB
+    .prepare(
+      `SELECT n.id, n.sender_id, n.body, n.anonymous, n.status, n.created_at, n.bulk_group,
+              u.display AS sender_display, u.real AS sender_real, u.name AS sender_name
+       FROM notes n LEFT JOIN user_names u ON u.user_id = n.sender_id
+       WHERE n.recipient_id = ?1 AND n.demo = 0 AND n.status = 'sent'
+       ORDER BY n.created_at DESC, n.id DESC`
+    )
+    .bind(userId)
+    .all<Record<string, unknown>>()
+  return (rows.results ?? []).map((n) => {
+    const anonymous = n.anonymous === 1
+    const sender = anonymous
+      ? 'anon'
+      : String(n.sender_display ?? '').trim() ||
+        String(n.sender_real ?? '').trim() ||
+        String(n.sender_name ?? '').trim() ||
+        String(n.sender_id ?? '')
+    return {
+      id: Number(n.id),
+      senderId: anonymous ? null : String(n.sender_id ?? ''),
+      sender,
+      body: cleanCardBody(String(n.body ?? '')),
+      anonymous,
+      status: String(n.status ?? ''),
+      createdAt: String(n.created_at ?? ''),
+      bulkGroup: n.bulk_group == null ? null : Number(n.bulk_group),
+    }
+  })
+}
+
+interface CardGenerationSummary {
+  generation: string
+  paper: string
+  style: string
+  createdAt: string
+  url: string
+}
+
+async function loadCardGenerations(env: Env, userId: string): Promise<CardGenerationSummary[]> {
+  const rows = await env.DB
+    .prepare(
+      'SELECT generation, options_json, created_at FROM card_generations WHERE user_id = ?1 ORDER BY id DESC LIMIT 100'
+    )
+    .bind(userId)
+    .all<{ generation: string; options_json: string; created_at: string }>()
+  return (rows.results ?? []).map((r) => {
+    let opts: CardOptions | Record<string, unknown> = {}
+    try {
+      opts = JSON.parse(r.options_json || '{}') as Record<string, unknown>
+    } catch {
+      opts = {}
+    }
+    const paper = (opts as Record<string, unknown>).paper === 'a5' ? 'a5' : 'a4'
+    const style = String((opts as Record<string, unknown>).style ?? 'classic')
+    return {
+      generation: r.generation,
+      paper,
+      style,
+      createdAt: r.created_at,
+      url: `/card/${encodeURIComponent(userId)}/${r.generation}`,
+    }
+  })
+}
+
 async function cardNotesResponse(env: Env, session: CardSessionInfo): Promise<Response> {
-  const [notes, me] = await Promise.all([
-    env.DB
-      .prepare(
-        `SELECT n.id, n.sender_id, n.body, n.anonymous, n.status, n.created_at, n.bulk_group,
-                u.display AS sender_display, u.real AS sender_real, u.name AS sender_name
-         FROM notes n LEFT JOIN user_names u ON u.user_id = n.sender_id
-         WHERE n.recipient_id = ?1 AND n.demo = 0 AND n.status = 'sent'
-         ORDER BY n.created_at DESC, n.id DESC`
-      )
-      .bind(session.userId)
-      .all<Record<string, unknown>>(),
-    env.DB
-      .prepare('SELECT display, real, name FROM user_names WHERE user_id = ?1')
-      .bind(session.userId)
-      .first<{ display?: string; real?: string; name?: string }>(),
+  const [user, notes, cards] = await Promise.all([
+    loadCardUser(env, session.userId),
+    loadReceivedNotes(env, session.userId),
+    loadCardGenerations(env, session.userId),
   ])
-  const userName =
-    me?.display?.trim() || me?.real?.trim() || me?.name?.trim() || session.userId
+  return json({ ok: true, user, notes, cards })
+}
+
+async function createCardGeneration(
+  env: Env,
+  session: CardSessionInfo,
+  body: Record<string, unknown>
+): Promise<Response> {
+  const rawIds = Array.isArray(body.noteIds)
+    ? body.noteIds.map((v) => Number(v)).filter((n) => Number.isFinite(n))
+    : []
+  const received = await loadReceivedNotes(env, session.userId)
+  const byId = new Map(received.map((n) => [n.id, n]))
+  const seen = new Set<number>()
+  const selected: CardNoteRow[] = []
+  for (const id of rawIds) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    const note = byId.get(id)
+    if (note) selected.push(note)
+  }
+  if (selected.length === 0) {
+    return json({ ok: false, error: 'Pick at least one received note to put on your card.' }, 400)
+  }
+  const options = normalizeCardOptions((body.options ?? {}) as Record<string, unknown>)
+  const user = await loadCardUser(env, session.userId)
+  const snapshot: CardNote[] = selected.map((n) => ({
+    sender: n.anonymous ? 'anon' : n.sender,
+    body: n.body,
+    anonymous: n.anonymous,
+  }))
+  let generation = ''
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const candidate = String(crypto.randomInt(0, 10000)).padStart(4, '0')
+    try {
+      const exists = await env.DB
+        .prepare('SELECT 1 AS x FROM card_generations WHERE user_id = ?1 AND generation = ?2')
+        .bind(session.userId, candidate)
+        .first<{ x: number }>()
+      if (!exists) {
+        generation = candidate
+        break
+      }
+    } catch {
+      // fall through to a retry
+    }
+  }
+  if (!generation) {
+    return json({ ok: false, error: 'Could not pick a card number right now. Try again.' }, 500)
+  }
+  const createdAt = nowIso()
+  try {
+    await env.DB
+      .prepare(
+        'INSERT INTO card_generations (user_id, generation, to_name, options_json, notes_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+      )
+      .bind(
+        session.userId,
+        generation,
+        user.toName,
+        JSON.stringify(options),
+        JSON.stringify(snapshot),
+        createdAt
+      )
+      .run()
+  } catch (err) {
+    console.error('card generation insert failed', String(err))
+    return json({ ok: false, error: 'Could not save your card right now. Try again.' }, 500)
+  }
   return json({
     ok: true,
-    user: { userId: session.userId, name: userName },
-    notes: (notes.results ?? []).map((n) => {
-      const anonymous = n.anonymous === 1
-      const sender = anonymous
-        ? 'anon'
-        : String(n.sender_display ?? '').trim() ||
-          String(n.sender_real ?? '').trim() ||
-          String(n.sender_name ?? '').trim() ||
-          String(n.sender_id ?? '')
-      return {
-        id: n.id,
-        senderId: anonymous ? null : n.sender_id,
-        sender,
-        body: n.body,
-        anonymous,
-        status: n.status,
-        createdAt: n.created_at,
-        bulkGroup: n.bulk_group,
-      }
-    }),
+    generation,
+    url: `/card/${encodeURIComponent(session.userId)}/${generation}`,
+    card: {
+      generation,
+      paper: options.paper,
+      style: options.style,
+      createdAt,
+      url: `/card/${encodeURIComponent(session.userId)}/${generation}`,
+    },
   })
 }
 
@@ -1298,13 +1451,13 @@ function renderCardPage(): string {
       <img src="/site/emoji/xmas-notes.png" alt="" class="emoji">
       <p class="kicker">your notes, on paper</p>
       <h1>turn your notes into a christmas card</h1>
-      <p class="card-lede">you received christmas notes from people this year. now you can lay them out in a printed card to keep, fold or send.</p>
-      <p class="card-lede">pick which received notes to include, add your own title, choose A5 or A4, printing options and resolution, and export your card.</p>
+      <p class="card-lede">you received christmas notes from people this year. now you can turn them into a printed, foldable card to keep or send.</p>
+      <p class="card-lede">the outside has the holiday cover, your name and everyone who sent you a note. open it up and your notes fill the double page inside. choose A5 or A4, pick a style and generate a print-ready PDF.</p>
       <a class="button card-cta" href="/card/find-slack">open your card maker</a>
-      <p class="card-small">you'll sign in with your Slack member ID and a 6-digit code sent by the xmas notes bot.</p>
+      <p class="card-small">you'll sign in with your Slack member ID and a 6-digit code sent by the xmas notes bot. generated cards get a public random 4-digit link.</p>
     </div>
     <div class="card-art-wrap">
-      <img src="/site/card/card-3d.svg" alt="3D preview of a christmas notes card" class="card-art">
+      <img src="/site/card/card-3d.png" alt="3D render of a Christmas notes card" class="card-art">
     </div>
   </section>
   <section class="card-info-grid">
@@ -1313,15 +1466,14 @@ function renderCardPage(): string {
       <p>we show every note you received. untick any you don't want on the card, and put the rest in the order you like.</p>
     </div>
     <div class="card-panel card-info">
-      <h2>make it yours</h2>
-      <p>change the title, add a small subtitle, include or hide who each note was for, and pick the text size.</p>
+      <h2>choose a style</h2>
+      <p>pick the inside colour palette, note layout, text size and whether to show who each note was from.</p>
     </div>
     <div class="card-panel card-info">
-      <h2>print &amp; export</h2>
-      <p>choose A5 or A4, portrait or landscape, folded or flat, margins, marks and export resolution, then export.</p>
+      <h2>print &amp; share</h2>
+      <p>choose A5 or A4, export resolution and optional fold marks, then generate your PDF. every card gets a random 4-digit public link.</p>
     </div>
   </section>
-  <p class="card-soon">card export is not available yet. check back soon!</p>
   ${cardCreditFooter()}
 </main>
 </body>
@@ -1374,6 +1526,9 @@ function renderCardFindSlackPage(): string {
 }
 
 function renderCardMakerPage(slackId: string): string {
+  const styleOptions = Object.entries(CARD_STYLES)
+    .map(([id, st]) => `<option value="${id}"${id === 'classic' ? ' selected' : ''}>${st.label}</option>`)
+    .join('')
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1406,6 +1561,10 @@ function renderCardMakerPage(slackId: string): string {
     <a class="button" href="/card/find-slack">sign in again</a>
   </div>
   <div id="card-app" class="hidden">
+    <div id="card-history-panel" class="card-panel card-history hidden">
+      <div class="card-panel-head"><h2>your generated cards</h2></div>
+      <div id="card-history-list" class="card-history-list"></div>
+    </div>
     <div class="card-maker-grid">
       <div class="card-controls">
         <section class="card-panel">
@@ -1419,12 +1578,12 @@ function renderCardMakerPage(slackId: string): string {
         </section>
 
         <section class="card-panel">
-          <div class="card-panel-head"><h2>make it yours</h2></div>
+          <div class="card-panel-head"><h2>choose a style</h2></div>
           <div class="card-fields">
-            <label class="field"><span>Card title</span><input class="input" id="opt-title" value="Merry Christmas!" maxlength="80"></label>
-            <label class="field"><span>Subtitle (optional)</span><input class="input" id="opt-subtitle" placeholder="notes from my year" maxlength="120"></label>
-            <label class="field"><span>Order</span><select class="input" id="opt-order"><option value="newest">newest first</option><option value="oldest">oldest first</option><option value="recipient">by recipient</option></select></label>
-            <label class="field"><span>Text size</span><select class="input" id="opt-textsize"><option value="small">small</option><option value="medium" selected>medium</option><option value="large">large</option></select></label>
+            <label class="field"><span>Inside style</span><select class="input" id="opt-style">${styleOptions}</select></label>
+            <label class="field"><span>Note style</span><select class="input" id="opt-notestyle"><option value="classic" selected>classic</option><option value="compact">compact</option><option value="dividers">dividers</option></select></label>
+            <label class="field"><span>Text size</span><select class="input" id="opt-textsize"><option value="auto" selected>auto-fit</option><option value="small">small</option><option value="medium">medium</option><option value="large">large</option></select></label>
+            <label class="field"><span>Order</span><select class="input" id="opt-order"><option value="newest" selected>newest first</option><option value="oldest">oldest first</option><option value="recipient">by sender</option></select></label>
             <label class="check-row card-check"><input type="checkbox" id="opt-senders" checked><span>show who each note was from</span></label>
           </div>
         </section>
@@ -1432,31 +1591,28 @@ function renderCardMakerPage(slackId: string): string {
         <section class="card-panel">
           <div class="card-panel-head"><h2>paper &amp; printing</h2></div>
           <div class="card-fields">
-            <label class="field"><span>Paper size</span><select class="input" id="opt-paper"><option value="a5">A5</option><option value="a4" selected>A4</option></select></label>
-            <label class="field"><span>Orientation</span><select class="input" id="opt-orientation"><option value="portrait" selected>portrait</option><option value="landscape">landscape</option></select></label>
-            <label class="field"><span>Layout</span><select class="input" id="opt-layout"><option value="folded" selected>folded card</option><option value="flat">flat sheet</option></select></label>
-            <label class="field"><span>Margins</span><select class="input" id="opt-margins"><option value="standard" selected>standard</option><option value="narrow">narrow</option><option value="none">none (borderless)</option></select></label>
+            <label class="field"><span>Paper size</span><select class="input" id="opt-paper"><option value="a4" selected>A4 landscape fold</option><option value="a5">A5 landscape fold</option></select></label>
             <label class="field"><span>Export resolution</span><select class="input" id="opt-resolution"><option value="150">150 DPI</option><option value="300" selected>300 DPI</option><option value="600">600 DPI</option></select></label>
-            <label class="check-row card-check"><input type="checkbox" id="opt-marks"><span>show fold / crop marks</span></label>
+            <label class="check-row card-check"><input type="checkbox" id="opt-marks"><span>show fold marks</span></label>
           </div>
         </section>
 
         <section class="card-panel">
-          <div class="card-panel-head"><h2>export</h2></div>
-          <p class="card-panel-hint">export a PNG at the chosen resolution, or print / save as PDF.</p>
+          <div class="card-panel-head"><h2>generate</h2></div>
+          <p class="card-panel-hint">create a print-ready PDF with the front/back outside and your notes inside on the double page.</p>
           <div class="card-export-buttons">
-            <button type="button" class="button" id="card-export-pdf">print / save PDF</button>
-            <button type="button" class="button button-secondary-dark" id="card-export-png">download PNG</button>
+            <button type="button" class="button" id="card-generate-btn">generate card</button>
           </div>
           <p id="card-export-message" class="card-export-message hidden" role="status"></p>
+          <div id="card-result" class="card-result hidden" role="status"></div>
         </section>
       </div>
 
       <aside class="card-preview-col">
         <section class="card-panel">
-          <div class="card-panel-head"><h2>preview</h2><span class="card-pill" id="card-preview-meta">A4 portrait</span></div>
+          <div class="card-panel-head"><h2>preview</h2><span class="card-pill" id="card-preview-meta">A4 · classic red</span></div>
           <div id="card-preview" class="card-preview"></div>
-          <p class="card-panel-hint">the final card design is on its way. export is not available yet.</p>
+          <p class="card-panel-hint">preview is a quick look; the generated PDF has exact print layout and auto-fits all your notes.</p>
         </section>
       </aside>
     </div>
@@ -1593,11 +1749,59 @@ export async function handleSiteRequest(
     if (!session) return json({ ok: false, error: 'Not signed in.' }, 401)
     return cardNotesResponse(env, session)
   }
+  if (method === 'POST' && pathname === '/api/card/generate') {
+    const session = await currentCardSession(env, request)
+    if (!session) return json({ ok: false, error: 'Not signed in.' }, 401)
+    const body = await readJsonBody(request)
+    if (!body) return json({ ok: false, error: 'Bad request' }, 400)
+    return createCardGeneration(env, session, body)
+  }
   if (method === 'GET' && pathname === '/card') {
     return html(renderCardPage())
   }
   if (method === 'GET' && pathname === '/card/find-slack') {
     return html(renderCardFindSlackPage())
+  }
+  const cardFileMatch = pathname.match(/^\/card\/([A-Za-z0-9]+)\/(\d{4})$/)
+  if (method === 'GET' && cardFileMatch) {
+    const wantedId = cardFileMatch[1] as string
+    const generation = cardFileMatch[2] as string
+    try {
+      const row = await env.DB
+        .prepare(
+          'SELECT to_name, options_json, notes_json FROM card_generations WHERE user_id = ?1 AND generation = ?2'
+        )
+        .bind(wantedId, generation)
+        .first<{ to_name: string; options_json: string; notes_json: string }>()
+      if (!row) return html('<main class="card-page-main card-narrow"><h1>card not found</h1></main>', 404)
+      let notes: CardNote[] = []
+      let options: CardOptions
+      try {
+        const parsedNotes = JSON.parse(row.notes_json || '[]')
+        notes = Array.isArray(parsedNotes) ? parsedNotes : []
+      } catch {
+        notes = []
+      }
+      try {
+        options = normalizeCardOptions(JSON.parse(row.options_json || '{}'))
+      } catch {
+        options = normalizeCardOptions({})
+      }
+      const bytes = await renderCardPdf({ toName: row.to_name, notes, options })
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="xmas-card-${wantedId}-${generation}.pdf"`,
+          'cache-control': 'public, max-age=3600',
+          'x-robots-tag': 'noindex',
+          ...SECURITY_HEADERS,
+        },
+      })
+    } catch (err) {
+      console.error('card pdf failed', String(err))
+      return html('<main class="card-page-main card-narrow"><h1>could not open that card</h1></main>', 500)
+    }
   }
   const cardMatch = pathname.match(/^\/card\/([A-Za-z0-9]+)$/)
   if (method === 'GET' && cardMatch) {
