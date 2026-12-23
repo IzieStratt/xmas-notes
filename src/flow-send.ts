@@ -93,8 +93,12 @@ export async function writeModal(
   userId: string,
   recipientId?: string
 ): Promise<Record<string, unknown>> {
-  const settings = await allSettings(env.DB)
-  const demo = await demoState(env)
+  const [settings, demo, imagesOk, canPickReviewer] = await Promise.all([
+    allSettings(env.DB),
+    demoState(env),
+    imagesAvailable(env),
+    reviewsNotes(env, userId).catch(() => false),
+  ])
   const blocks: Block[] = [
     input({
       block_id: 'block_recipient',
@@ -116,7 +120,7 @@ export async function writeModal(
       }),
     }),
   ]
-  if (await imagesAvailable(env)) {
+  if (imagesOk) {
     blocks.push(
       input({
         block_id: 'block_image',
@@ -160,7 +164,7 @@ export async function writeModal(
 
   // Admins and reviewers can choose who reviews their note. Optional: left
   // empty, it goes the usual way.
-  if (!demo.on && (await reviewsNotes(env, userId).catch(() => false))) {
+  if (!demo.on && canPickReviewer) {
     blocks.push(
       input({
         block_id: 'block_reviewer',
@@ -280,9 +284,18 @@ export async function submitWrite(
   const imageRefs = parseImageFiles(values.block_image?.image)
 
   const errors: Errors = {}
-  const settings = await allSettings(env.DB)
+  const settingsPromise = allSettings(env.DB)
   const body = bodyRaw.trim()
   const phantom = isPhantomReview(body)
+  // Start downloading any attached images while the rest of the validation
+  // runs; Slack only gives us 3 seconds to answer the submission.
+  const imageFetchPromise =
+    imageRefs.length > 0 && imageRefs.length <= MAX_IMAGES_PER_NOTE
+      ? Promise.all(imageRefs.map((ref) => fetchSlackImage(env, ref))).then(
+          (images) => ({ ok: true as const, images }),
+          (err) => ({ ok: false as const, err })
+        )
+      : null
 
   // Recipient first: the rehearsal example needs it, and self-notes are never
   // allowed. The event gate comes after, so a rehearsal is possible while the
@@ -310,6 +323,8 @@ export async function submitWrite(
   if (imageRefs.length > MAX_IMAGES_PER_NOTE) {
     errors.block_image = fmt(M.errImageCount, { max: MAX_IMAGES_PER_NOTE })
   }
+
+  const settings = await settingsPromise
 
   // Phantom review: a rehearsal, explained in DMs. Nothing is stored, so it
   // is allowed to run even outside the event window.
@@ -363,36 +378,38 @@ export async function submitWrite(
 
   // 7 + 8 + 9. caps: pair, sender, recipient postbox
   if (recipientId && !errors.block_recipient) {
-    const capPair = await getNumberSetting(env.DB, 'cap_pair')
-    const capSender = await getNumberSetting(env.DB, 'cap_sender')
-    const capRecipient = await getNumberSetting(env.DB, 'cap_recipient')
-    const recipientName = await userDisplayMrkdwn(env, recipientId)
-    const pair = await countPair(env.DB, userId, recipientId)
+    const [capPair, capSender, capRecipient, pair, sent, held] = await Promise.all([
+      getNumberSetting(env.DB, 'cap_pair'),
+      getNumberSetting(env.DB, 'cap_sender'),
+      getNumberSetting(env.DB, 'cap_recipient'),
+      countPair(env.DB, userId, recipientId),
+      countCaps(env.DB, 'sender', userId),
+      countCaps(env.DB, 'recipient', recipientId),
+    ])
     if (pair >= capPair) {
-      errors.block_recipient = fmt(M.errPairCap, { n: pair, recipient: recipientName, cap: capPair })
-    } else {
-      const sent = await countCaps(env.DB, 'sender', userId)
-      if (sent >= capSender) {
-        errors.block_recipient = fmt(M.errSenderCap, { cap: capSender })
-      } else {
-        const held = await countCaps(env.DB, 'recipient', recipientId)
-        if (held >= capRecipient) {
-          errors.block_recipient = fmt(M.errRecipientCap, {
-            recipient: recipientName,
-            cap: capRecipient,
-          })
-        }
-      }
+      errors.block_recipient = fmt(M.errPairCap, {
+        n: pair,
+        recipient: await userDisplayMrkdwn(env, recipientId),
+        cap: capPair,
+      })
+    } else if (sent >= capSender) {
+      errors.block_recipient = fmt(M.errSenderCap, { cap: capSender })
+    } else if (held >= capRecipient) {
+      errors.block_recipient = fmt(M.errRecipientCap, {
+        recipient: await userDisplayMrkdwn(env, recipientId),
+        cap: capRecipient,
+      })
     }
   }
 
-  // Fetch the attached images now, so a wrong type or oversized file comes
-  // back as a modal error on the image block before anything is stored.
+  // Use the already-starting image downloads so a wrong type or oversized file
+  // comes back as a modal error on the image block before anything is stored.
   let images: { mime: string; bytes: Uint8Array }[] = []
-  if (imageRefs.length > 0 && Object.keys(errors).length === 0) {
-    try {
-      images = await Promise.all(imageRefs.map((ref) => fetchSlackImage(env, ref)))
-    } catch (err) {
+  if (imageFetchPromise) {
+    const result = await imageFetchPromise
+    if (result.ok) images = result.images
+    else {
+      const err = result.err
       if (err instanceof ImageError) errors.block_image = err.message
       else {
         console.error('image fetch failed', String(err))
