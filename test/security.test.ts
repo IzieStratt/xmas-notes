@@ -96,6 +96,13 @@ const cardSession = (sqlite: Database, userId: string, token = 'cardtok') => {
   return `xmas_card=${token}`
 }
 
+const adminSession = (sqlite: Database, userId: string, token = 'admintok') => {
+  sqlite
+    .prepare('INSERT OR REPLACE INTO site_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(createHash('sha256').update(token).digest('hex'), userId, new Date().toISOString(), '2099-01-01T00:00:00Z')
+  return `xmas_admin=${token}`
+}
+
 async function generateCard(env: any, sqlite: Database, over: Record<string, unknown> = {}) {
   const res = await handleSiteRequest(
     new Request('http://localhost/api/card/generate', {
@@ -281,5 +288,81 @@ describe('cross-site POSTs are refused', () => {
       { env } as any
     ))!
     expect(noOrigin.status).toBe(200)
+  })
+})
+
+describe('the CSV export is not a live spreadsheet', () => {
+  test('a note body starting with =, +, -, @, tab or CR is neutralised in every exported column', async () => {
+    const { sqlite, env } = setup()
+    const formulas = [
+      '=HYPERLINK("https://evil.example","click me")',
+      '+1+1',
+      '-2+3',
+      '@SUM(1,1)',
+      '\tstill a formula to some readers',
+    ]
+    for (const body of formulas) {
+      sqlite
+        .prepare(
+          "INSERT INTO notes (sender_id, recipient_id, body, status, created_at) VALUES ('US1', ?, ?, 'sent', '2026-12-20T00:00:00.000Z')"
+        )
+        .run(ADMIN, body)
+    }
+    const res = (await handleSiteRequest(
+      new Request('http://localhost/admin/api/export.csv?table=notes', {
+        headers: { cookie: adminSession(sqlite, ADMIN) },
+      }),
+      { env } as any
+    ))!
+    expect(res.status).toBe(200)
+    const csv = await res.text()
+    for (const body of formulas) {
+      // The cell still carries the original text (nothing is dropped or
+      // reworded) prefixed with a single quote, so every spreadsheet
+      // program reads it as plain text instead of opening it as a formula.
+      // Mirrors the production CSV quoting (double any embedded quotes,
+      // wrap the field if it needs it) to check the exact cell written.
+      const withGuard = `'${body}`
+      const cell = /[",\r\n]/.test(withGuard) ? `"${withGuard.replace(/"/g, '""')}"` : withGuard
+      expect(csv).toContain(cell)
+    }
+    // And the raw, un-prefixed formula never appears as a field's actual
+    // leading character (CSV-quoted or not).
+    expect(csv).not.toMatch(/(^|,)"?[=+\-@\t]/m)
+  })
+
+  test('ordinary note bodies are unaffected', async () => {
+    const { sqlite, env } = setup()
+    sqlite
+      .prepare(
+        "INSERT INTO notes (sender_id, recipient_id, body, status, created_at) VALUES ('US1', ?, 'merry christmas!', 'sent', '2026-12-20T00:00:00.000Z')"
+      )
+      .run(ADMIN)
+    const res = (await handleSiteRequest(
+      new Request('http://localhost/admin/api/export.csv?table=notes', {
+        headers: { cookie: adminSession(sqlite, ADMIN) },
+      }),
+      { env } as any
+    ))!
+    const csv = await res.text()
+    expect(csv).toContain('merry christmas!')
+  })
+})
+
+describe('Slack webhooks are exempt from the browser CSRF check', () => {
+  test('a POST to /slack/events with a foreign Origin still reaches the signature check, not the CSRF 403', async () => {
+    const { env } = setup()
+    const res = (await handleSiteRequest(
+      new Request('http://localhost/slack/events', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://not-this-site.example' },
+        body: JSON.stringify({ type: 'url_verification', challenge: 'x' }),
+      }),
+      { env } as any
+    ))!
+    // handleSiteRequest does not own /slack/* at all, so it hands the
+    // request on (returns null) instead of answering with the CSRF 403 that
+    // every other POST path would get for the same foreign Origin.
+    expect(res).toBeNull()
   })
 })

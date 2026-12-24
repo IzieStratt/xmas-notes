@@ -467,6 +467,14 @@ async function resolveAdminId(env: Env, raw: string): Promise<string | null> {
   return userId
 }
 
+// Known, accepted tradeoff: a real admin identity costs an extra DB lookup
+// (and, below, a Slack DM round trip) before answering, while every other
+// input returns instantly. That is a timing side channel for "is this a
+// real admin account" — a caller who times responses closely enough could
+// learn something a constant-time implementation would not leak. Closing it
+// fully would mean doing the same DB + Slack work for every miss too, which
+// is real cost spent entirely on bots for a holiday card site; not worth it
+// here, so it is left open deliberately rather than by oversight.
 async function startLogin(env: Env, request: Request, raw: string): Promise<Response> {
   const userId = await resolveAdminId(env, raw)
   if (!userId) {
@@ -1678,8 +1686,17 @@ async function updateSettings(env: Env, actorId: string, body: Record<string, un
   return json({ ok: true, settings: await allSettings(env.DB) })
 }
 
+// A cell starting with =, +, -, @, tab or CR is a live formula to Excel and
+// Sheets the moment someone opens this export — a note body of
+// "=HYPERLINK(...)" is attacker-controlled text landing straight in a
+// spreadsheet an admin trusts. Prefixing a single quote keeps every program
+// that opens the file treating it as plain text, matching the OWASP CSV
+// injection guidance, without changing what the cell displays.
+const FORMULA_LEADING = /^[=+\-@\t\r]/
+
 function csvCell(value: unknown): string {
-  const text = value === null || value === undefined ? '' : String(value)
+  let text = value === null || value === undefined ? '' : String(value)
+  if (FORMULA_LEADING.test(text)) text = `'${text}`
   if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
   return text
 }
@@ -2475,7 +2492,11 @@ export async function handleSiteRequest(
   // *.dino.icu site as same-site. A browser POST always carries an Origin
   // header, so a POST whose origin is a different host never gets through.
   // No Origin at all means no browser, and no cookies riding along either.
-  if (method === 'POST' && !originOk(request, url)) {
+  // Scoped to paths this router owns: Slack's webhooks are verified by their
+  // own signature (see verifySlackSignature) and are never browser requests,
+  // so they are exempted on purpose rather than by the accident of Slack
+  // never sending an Origin header today.
+  if (method === 'POST' && !pathname.startsWith('/slack/') && !originOk(request, url)) {
     return new Response('cross-origin request refused', { status: 403 })
   }
 
